@@ -16,7 +16,7 @@ class Problem(ValueError):
 
 
 def home() -> Path:
-    return Path(os.environ.get("BRAIN_HOME") or Path.home() / ".brain")
+    return Path(os.environ.get("YAANA_HOME") or Path.home() / ".yaana")
 
 
 # SQLite's file lock works the same on every system and is let go when a program dies
@@ -31,7 +31,7 @@ def one_at_a_time(name: str = "lock.db", wait: float = WAIT_SECONDS) -> Iterator
         try:
             lock.execute("BEGIN EXCLUSIVE")
         except sqlite3.Error as error:
-            raise Problem(f"Nothing could be read or saved in {home()}, because another Brain is using it: {error}.") from error
+            raise Problem(f"Nothing could be read or saved in {home()}, because another Yaana is using it: {error}.") from error
         yield
 
 
@@ -48,15 +48,19 @@ def read_file(path: Path) -> dict | None:
 
 
 def damaged(path: Path) -> Problem:
-    return Problem(f"The file {path} is damaged. Brain left it as it is. Repair it, or move it away to start again.")
+    return Problem(f"The file {path} is damaged. Yaana left it as it is. Repair it, or move it away to start again.")
 
 
 def write(path: Path, content: dict) -> None:
+    write_text(path, json.dumps(content, ensure_ascii=False, indent=2))
+
+
+def write_text(path: Path, text: str) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     handle, name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     try:
         with open(handle, "w", encoding="utf-8", newline="\n") as file:
-            json.dump(content, file, ensure_ascii=False, indent=2)
+            file.write(text)
             file.flush()
             os.fsync(file.fileno())
         move_over(Path(name), path)

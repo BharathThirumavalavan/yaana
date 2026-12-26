@@ -8,14 +8,15 @@ import types
 import unittest
 from unittest import mock
 
+import journal
 import page
 import store
-from test_brain import WithHome
+from test_yaana import WithHome
 
 
 def http_status(server, path):
     connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=20)
-    connection.request("GET", "/brain" + path)
+    connection.request("GET", "/yaana" + path)
     status = connection.getresponse().status
     connection.close()
     return status
@@ -64,7 +65,7 @@ class Page(WithHome):
 
         def follow(code):
             connection = http.client.HTTPConnection(host, timeout=20)
-            connection.request("GET", f"/brain/open?code={code}")
+            connection.request("GET", f"/yaana/open?code={code}")
             answer = connection.getresponse()
             answer.read()
             connection.close()
@@ -73,10 +74,10 @@ class Page(WithHome):
         self.assertEqual(follow("wrong").status, 403)
         first = follow(code)
         cookie = first.headers["Set-Cookie"]
-        self.assertEqual((first.status, first.headers["Location"]), (303, "/brain/"))
-        self.assertTrue(cookie.endswith("; Path=/brain/; HttpOnly; SameSite=Strict"))
-        self.assertEqual(self.ask("/brain/state", Cookie=cookie.split(";")[0])[0], 200)
-        self.assertEqual(self.ask("/brain/state", Cookie=f"other=1; {self.server.session}")[0], 200)
+        self.assertEqual((first.status, first.headers["Location"]), (303, "/yaana/"))
+        self.assertTrue(cookie.endswith("; Path=/yaana/; HttpOnly; SameSite=Strict"))
+        self.assertEqual(self.ask("/yaana/state", Cookie=cookie.split(";")[0])[0], 200)
+        self.assertEqual(self.ask("/yaana/state", Cookie=f"other=1; {self.server.session}")[0], 200)
         again = follow(code)
         self.assertEqual((again.status, again.headers["Set-Cookie"]), (403, None))
         self.assertEqual(follow("").status, 403)
@@ -88,7 +89,7 @@ class Page(WithHome):
                   mock.patch.object(page.PageServer, "timeout", 0.05)):
                 page.open_page()
             address = browser.call_args[0][0]
-            self.assertIn("/brain/open?code=", address)
+            self.assertIn("/yaana/open?code=", address)
             self.assertEqual(address in shown.getvalue(), not opened)
             self.assertEqual("127.0.0.1" in shown.getvalue(), not opened)
 
@@ -139,30 +140,27 @@ class Page(WithHome):
             self.assertEqual(http_status(self.server, path), 200)
 
     def test_says_how_much_is_unread(self):
-        found = types.SimpleNamespace(find=lambda: [{"id": "claude-code", "chats": 30, "unread": 23}])
-        helpers = types.SimpleNamespace(helpers=lambda: [{"id": "claude", "ready": True}])
-        with mock.patch.dict(sys.modules, sources=found, extract=helpers):
-            self.assertEqual(json.loads(self.ask("/reading")[1]), {"chats": 30, "unread": 23, "at_once": 20, "ready": True})
+        self.assertEqual({part: json.loads(self.ask("/reading")[1])[part] for part in ("chats", "read", "unread", "up_to")}, {"chats": 0, "read": 0, "unread": 0, "up_to": None})
 
     def read_with(self, run):
-        with mock.patch.dict(sys.modules, extract=types.SimpleNamespace(run=run)):
+        with mock.patch.dict(sys.modules, reading=types.SimpleNamespace(run=run)):
             lines = self.ask("/read", {})[1].splitlines()
         return [json.loads(line) for line in lines]
 
     def test_reading_reports_each_step_and_stops(self):
-        def run(source, helper, on_progress, limit):
-            self.assertEqual((source, helper, limit), ("claude-code", "claude", 20))
+        def run(how, on_progress):
+            self.assertEqual(how, "page")
             on_progress(1, 2)
             self.see("new", "Prefers tea", "said")
             for chat in ("a", "b"):
                 self.see(chat, "Likes tabs")
-            return {"chats": 2, "proposed": 1, "refused": 0, "problem": ""}
+            return {"chats": 2, "refused": 0, "problem": ""}
 
-        def stopped(source, helper, on_progress, limit):
+        def stopped(how, on_progress):
             self.ask("/stop", {})
             on_progress(1, 2)
 
-        def broken(source, helper, on_progress, limit):
+        def broken(how, on_progress):
             raise RuntimeError("words of a conversation")
         self.see("before", "Wants tests", "said")
         step, last = self.read_with(run)
@@ -175,12 +173,13 @@ class Page(WithHome):
         self.assertEqual(self.read_with(broken)[0]["result"]["problem"], "Reading stopped: RuntimeError")
 
     def test_erase_forgets_what_was_read_but_not_during_reading(self):
-        store.remember_chat("a", 1, 2)
+        with journal.a_reading("page"):
+            pass
         with store.only_reader():
             self.assertEqual(self.ask("/erase", {"confirmed": True})[0], 409)
-        self.assertEqual(store.chats_read(), {"a": {"read": 1, "size": 2}})
+        self.assertTrue(journal.has_started())
         self.assertEqual(self.ask("/erase", {"confirmed": True})[0], 200)
-        self.assertEqual(store.chats_read(), {})
+        self.assertFalse(journal.has_started())
 
 
 class Unused(WithHome):

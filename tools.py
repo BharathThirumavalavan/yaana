@@ -6,7 +6,7 @@ from pathlib import Path
 import store
 
 LONGEST_INSTRUCTIONS = 4000
-GUIDE = ("Brain keeps what it learned about the user, and dated facts about each project. Search its facts before "
+GUIDE = ("Yaana keeps what it learned about the user, and dated facts about each project. Search its facts before "
          "asking something the user may already have decided. Save new goals, limits and decisions as they are stated.")
 FOLDER = {"type": "string", "description": "Full path of the project's folder. Leave out if it is your working folder."}
 TOPICS = {"type": "array", "items": {"type": "string"}, "maxItems": store.MOST_TOPICS,
@@ -14,7 +14,7 @@ TOPICS = {"type": "array", "items": {"type": "string"}, "maxItems": store.MOST_T
                          "user. Use a topic again when it was used before."}
 TOOLS = [
     {"name": "about_user",
-     "description": "What Brain learned about how this user likes to work, and words they use in their own sense. Call it once at the start of a conversation, "
+     "description": "What Yaana learned about how this user likes to work, and words they use in their own sense. Call it once at the start of a conversation, "
                     "unless you were already given a section named \"About the user\".",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "search_project_facts",
@@ -37,7 +37,7 @@ TOOLS = [
          "topics": TOPICS,
          "folder": FOLDER}}},
     {"name": "remember_about_user",
-     "description": "Note a lasting preference the user showed in this conversation. Not for one task or a passing mood. Brain uses it "
+     "description": "Note a lasting preference the user showed in this conversation. Not for one task or a passing mood. Yaana uses it "
                     "only after it showed in several conversations, so never ask the user to confirm it. "
                     "Say what they want, in your own words, never what kind of person they are.",
      "inputSchema": {"type": "object", "required": ["text"], "properties": {
@@ -48,7 +48,7 @@ TOOLS = [
     {"name": "remember_word",
      "description": "Note what a word or phrase means when the user uses it in their own sense and it matters to the work. "
                     "Not for ordinary words, spelling slips, product names or a term's normal technical sense. "
-                    "Brain uses it only after several conversations point the same way, so never ask the user to confirm it.",
+                    "Yaana uses it only after several conversations point the same way, so never ask the user to confirm it.",
      "inputSchema": {"type": "object", "required": ["word", "meaning"], "properties": {
          "word": {"type": "string", "description": "The word or short phrase as the user writes it."},
          "meaning": {"type": "string", "description": "The likeliest meaning in this conversation, 20 words at most, in your own words. "
@@ -67,11 +67,11 @@ class ToolServer:
         try:
             about = store.context_text()
         except (store.Problem, OSError) as error:
-            return f"{GUIDE}\n\nWhat Brain learned could not be read: {error}"
+            return f"{GUIDE}\n\nWhat Yaana learned could not be read: {error}"
         whole = f"{GUIDE}\n\n{about}".strip()
         if len(whole) <= LONGEST_INSTRUCTIONS:
             return whole
-        return f"{GUIDE}\n\nCall about_user now: what Brain learned about the user is too long to fit here."
+        return f"{GUIDE}\n\nCall about_user now: what Yaana learned about the user is too long to fit here."
 
     def project_folder(self, given: dict) -> str:
         folder = given.get("folder") or self.folder
@@ -81,7 +81,7 @@ class ToolServer:
 
     def call(self, name: str, given: dict) -> str:
         if name == "about_user":
-            return store.context_text() or "Brain has not learned anything about the user yet."
+            return store.context_text() or "Yaana has not learned anything about the user yet."
         if name == "search_project_facts":
             return store.search_facts(self.project_folder(given), given["query"])
         if name == "save_project_fact":
@@ -90,12 +90,12 @@ class ToolServer:
             store.hint(self.session, {**given, "kind": "word", "text": given["meaning"]})
         else:
             store.hint(self.session, {**given, "kind": "preference"})
-        return "Noted as a hint. Brain uses it once enough conversations show the same."
+        return "Noted as a hint. Yaana uses it once enough conversations show the same."
 
     def answer(self, method: str, params: dict) -> dict | None:
         if method == "initialize":
             hello = {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
-                     "serverInfo": {"name": "brain", "version": "1"}}
+                     "serverInfo": {"name": "yaana", "version": "1"}}
             return {**hello, "instructions": self.instructions()} if self.with_instructions else hello
         if method == "ping":
             return {}

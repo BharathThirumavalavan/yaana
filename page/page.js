@@ -12,7 +12,7 @@ async function send(path, body) {
   try {
     answer = await fetch(path, { method: body ? 'POST' : 'GET', headers: body && { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
   } catch {
-    throw new Error('Brain has stopped because it was not used. Open it again to go on.');
+    throw new Error('Yaana has stopped because it was not used. Open it again to go on.');
   }
   if (!answer.ok) throw new Error((await answer.json()).problem);
   return answer;
@@ -40,7 +40,7 @@ function focusOn(key) {
   same?.focus();
 }
 
-// everything on the page is painted again from what Brain has stored, then the keyboard goes back to where it was
+// everything on the page is painted again from what Yaana has stored, then the keyboard goes back to where it was
 function change(path, body, news, key) {
   return attempt(async () => {
     await ask(path, body);
@@ -71,9 +71,9 @@ function marks(row, place) {
     if (answer === 'wrong') now.before.set(row.id, row.answer);
     return change('answer', { ids: [row.id], answer }, news, `${row.id}:${next}`);
   }, 'secondary', { ...described, 'data-key': `${row.id}:${label}` });
-  if (row.answer === 'wrong') return [mark('Undo', now.before.get(row.id) ?? null, 'Brain has it back.', 'Wrong')];
+  if (row.answer === 'wrong') return [mark('Undo', now.before.get(row.id) ?? null, 'Yaana has it back.', 'Wrong')];
   return [!row.used && !row.past && mark('Right', 'right', 'Saved. Your assistant uses it from now on.', 'Wrong'),
-    mark('Wrong', 'wrong', 'Removed. Your assistant is not told this, and Brain does not learn it again.', 'Undo')].filter(Boolean);
+    mark('Wrong', 'wrong', 'Removed. Your assistant is not told this, and Yaana does not learn it again.', 'Undo')].filter(Boolean);
 }
 
 function memoryCard(row, place) {
@@ -99,7 +99,7 @@ function sorted(rows, name) {
   const main = rows.filter((row) => ![...removed, ...learning, ...earlier].includes(row)).reverse();
   return [main.length && cards(main),
     learning.length && fold(`Still learning (${learning.length})`, `${name}:learning`, make('div', {},
-      make('p', { className: 'lead', textContent: 'Your assistant is not told these yet. Brain uses them once enough conversations agree, or drops them. You do not have to do anything.' }), cards(learning))),
+      make('p', { className: 'lead', textContent: 'Your assistant is not told these yet. Yaana uses them once enough conversations agree, or drops them. You do not have to do anything.' }), cards(learning))),
     earlier.length && fold(`Earlier, since replaced (${earlier.length})`, `${name}:earlier`, cards(earlier)),
     removed.length && fold(`Marked wrong (${removed.length})`, `${name}:wrong`, cards(removed))].filter(Boolean);
 }
@@ -110,9 +110,9 @@ function group(title, rows, name, none) {
 
 function paintAbout(memories) {
   byId('about').replaceChildren(
-    head('What Brain knows about you', 'Your assistant is told these. Brain learned them from your conversations and keeps them up to date. If one is not true, press Wrong.'),
+    head('What Yaana knows about you', 'Your assistant is told these. Yaana learned them from your conversations and keeps them up to date. If one is not true, press Wrong.'),
     ...group('How you like to work', memories.filter((row) => row.kind === 'preference'), 'about', 'Nothing is sure enough to use yet.'),
-    ...group('Your words', memories.filter((row) => row.word), 'words', 'No word of yours is clear enough yet. Brain needs about four conversations that use it the same way.'));
+    ...group('Your words', memories.filter((row) => row.word), 'words', 'No word of yours is clear enough yet. Yaana needs about four conversations that use it the same way.'));
 }
 
 function paintProjects({ memories, projects }) {
@@ -138,30 +138,32 @@ function paintTold({ told, attach }) {
   const command = make('pre', { textContent: attach });
   byId('told').replaceChildren(...[
     head('What your assistant is told', told ? 'This is the exact text about you, word for word. Paste it into any chat website to use it there. Project facts are only given when your assistant searches for them.'
-      : 'Nothing yet. Once Brain is sure of something about you, the exact text appears here.', told && button('Copy as text', () => copy(told, words))),
+      : 'Nothing yet. Once Yaana is sure of something about you, the exact text appears here.', told && button('Copy as text', () => copy(told, words))),
     told && words,
-    make('h3', { className: 'title-2', textContent: 'Attach Brain to Claude Code' }),
-    make('p', { className: 'lead', textContent: 'Copy this and run it once in a terminal. Brain changes no settings by itself.' }),
+    make('h3', { className: 'title-2', textContent: 'Attach Yaana to Claude Code' }),
+    make('p', { className: 'lead', textContent: 'Copy this and run it once in a terminal. Yaana changes no settings by itself.' }),
     command, make('div', { className: 'row' }, button('Copy the command', () => copy(attach, command)))].filter(Boolean));
 }
 
 function readButtons() {
   const { chats } = now;
-  if (now.busy) return button('Stop', () => attempt(async () => { await ask('stop', {}); say('Stopping after the current step.'); }), 'secondary', { 'data-key': 'stop' });
+  if (now.busy) return button('Pause', () => attempt(async () => { await ask('stop', {}); say('Pausing after the current step. Nothing is lost.'); }), 'secondary', { 'data-key': 'stop' });
   return chats.unread > 0 && button('Read new conversations', read, 'primary', { disabled: !chats.ready, 'data-key': 'read' });
 }
 
+const dayOf = (moment) => new Date(moment).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' });
+
 function paintMapHead() {
   const { chats, state } = now;
-  if (!chats) return byId('map-head').replaceWith(Object.assign(head('Brain cannot open its memory', 'The message above says why. Nothing was changed.'), { id: 'map-head' }));
+  if (!chats) return byId('map-head').replaceWith(Object.assign(head('Yaana cannot open its memory', 'The message above says why. Nothing was changed.'), { id: 'map-head' }));
   const known = state.memories.filter((row) => row.used).length;
-  const next = Math.min(chats.unread, chats.at_once);
-  const much = chats.unread > next ? `your ${next} newest unread conversations (of ${chats.unread})` : `your ${next} unread ${next === 1 ? 'conversation' : 'conversations'}`;
-  const text = !chats.chats ? 'No Claude Code conversations were found on this computer. Brain learns from those.'
+  const much = `your ${chats.unread} unread ${chats.unread === 1 ? 'conversation' : 'conversations'}, oldest first${chats.from ? ` from ${dayOf(chats.from)}` : ''},`;
+  const reached = chats.up_to ? `Read up to ${dayOf(chats.up_to)}, ${chats.read} of ${chats.total}. ` : '';
+  const text = !chats.chats ? 'No Claude Code conversations were found on this computer. Yaana learns from those.'
     : !chats.unread ? 'Every conversation has been read. Come back after some new ones.'
       : !chats.ready ? 'Claude Code was not found on this computer, so new conversations cannot be read.'
-        : `Reading sends the text of ${much} to Claude, through your own Claude Code. It uses your Claude allowance.`;
-  byId('map-head').replaceWith(Object.assign(head(known ? `Brain knows ${count(known, 'thing', 'things')}` : 'Brain is new here', text, readButtons()), { id: 'map-head' }));
+        : `${reached}Reading sends the text of ${much} to Claude, through your own Claude Code. It uses your Claude allowance.`;
+  byId('map-head').replaceWith(Object.assign(head(known ? `Yaana knows ${count(known, 'thing', 'things')}` : 'Yaana is new here', text, readButtons()), { id: 'map-head' }));
 }
 
 async function read() {
@@ -176,7 +178,7 @@ async function read() {
   let result;
   await attempt(async () => {
     const answer = await send('read', {});
-    result = await eachLine(answer.body, ([done, total]) => place.replaceChildren(progress(`Read ${done} of ${total} conversations`, done, total)));
+    result = await eachLine(answer.body, ([done, total, day]) => place.replaceChildren(progress(`${day ? `Read up to ${dayOf(day)}, ` : 'Read '}${done} of ${total}`, done, total)));
   });
   now.busy = false;
   host.think(false);
@@ -200,7 +202,7 @@ function outcome(result) {
   if (result.cut) return [alertBlock('warning', 'Reading ended early. What was learned so far is kept.')];
   const { learning = 0, questions = [] } = result;
   const learned = (result.learned ?? []).map(({ id }) => now.state.memories.find((row) => row.id === id)).filter(Boolean);
-  const ended = result.stopped ? 'Stopped. ' : result.chats ? `Read ${count(result.chats, 'conversation', 'conversations')}. ` : '';
+  const ended = result.stopped ? 'Paused. The next reading goes on from here. ' : result.chats ? `Read ${count(result.chats, 'conversation', 'conversations')}. ` : '';
   const nothing = !result.chats && !result.stopped && result.problem;
   return [nothing ? alertBlock('danger', result.problem) : alertBlock('success', `${ended}${learned.length ? `Learned ${count(learned.length, 'new thing', 'new things')}.` : 'Nothing new is sure enough to use.'}`),
     learned.length && cards(learned, 'learned'),
@@ -222,7 +224,7 @@ function questionCard({ word, memories }, place) {
     say(news);
   });
   const saved = 'Saved. Your assistant uses it from now on.';
-  const wrong = settle('answer', { ids, answer: 'wrong' }, 'Saved. Brain will not use it.');
+  const wrong = settle('answer', { ids, answer: 'wrong' }, 'Saved. Yaana will not use it.');
   const title = `question-${place}`;
   const right = (row, label) => button(label, settle('answer', { ids: [row.id], answer: 'right' }, saved), 'secondary', { 'aria-describedby': title });
   const choices = word ? [...memories.map((row) => right(row, row.text)), button('None of these', wrong, 'secondary', { 'aria-describedby': title })]
@@ -292,7 +294,7 @@ async function refresh() {
   if (!now.state.problems.length) now.chats ??= await ask('reading');
   const { memories, problems, home } = now.state;
   showProblems(problems);
-  byId('greeting').textContent = 'This is Brain. It learns how you work from your conversations, by itself.';
+  byId('greeting').textContent = 'This is Yaana. It learns how you work from your conversations, by itself.';
   byId('home').textContent = home;
   paintMapHead();
   paintAbout(memories);

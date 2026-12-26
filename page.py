@@ -8,6 +8,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import journal
 import memory_map
 import store
 
@@ -17,23 +18,17 @@ FILES = {"/": ("page.html", "text/html"), "/page.css": ("page.css", "text/css"),
          "/fonts/Unbounded.woff2": ("fonts/Unbounded.woff2", "font/woff2"),
          "/fonts/HankenGrotesk.woff2": ("fonts/HankenGrotesk.woff2", "font/woff2")}
 # a cookie goes to every port of this computer, but only for addresses under its path
-ROOT = "/brain"
+ROOT = "/yaana"
 SECURITY = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; font-src 'self'; base-uri 'none'; "
             "form-action 'none'; frame-ancestors 'none'")
 MAX_BODY_BYTES = 100_000
-SOURCE, HELPER = "claude-code", "claude"
-READ_AT_ONCE = 20
 STOP_AFTER_SECONDS = 15 * 60
-
-
-class Stopped(Exception):
-    pass
 
 
 # forward slashes work in every shell
 def attach_command() -> str:
-    program, script = Path(sys.executable).as_posix(), (HERE / "brain.py").as_posix()
-    return f'claude mcp add --scope user brain -- "{program}" "{script}" mcp'
+    program, script = Path(sys.executable).as_posix(), (HERE / "yaana.py").as_posix()
+    return f'claude mcp add --scope user yaana -- "{program}" "{script}" mcp'
 
 
 def state() -> dict:
@@ -48,9 +43,8 @@ def state() -> dict:
 
 def what_can_be_read() -> dict:
     import extract
-    import sources
-    found = next((row for row in sources.find() if row["id"] == SOURCE), {"chats": 0, "unread": 0})
-    return {"chats": found["chats"], "unread": found["unread"], "at_once": READ_AT_ONCE, "ready": any(row["ready"] for row in extract.helpers() if row["id"] == HELPER)}
+    rows = journal.look()
+    return {"chats": len(rows), **journal.progress(rows), "ready": extract.is_ready()}
 
 
 # what a reading left behind, and at most two questions the user may skip
@@ -67,7 +61,7 @@ class PageServer(ThreadingHTTPServer):
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), Handler)
         self.address = f"http://127.0.0.1:{self.server_address[1]}"
-        self.session = f"brain-{self.server_address[1]}={secrets.token_urlsafe(32)}"
+        self.session = f"yaana-{self.server_address[1]}={secrets.token_urlsafe(32)}"
         self.code: str | None = secrets.token_urlsafe(32)
         self.unused = False
         self.using_code = threading.Lock()
@@ -143,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def refuse(self) -> None:
         self.close_connection = True
-        self.reply({"problem": "Refused. Open Brain again with its open command."}, 403)
+        self.reply({"problem": "Refused. Open Yaana again with its open command."}, 403)
 
     def run_action(self, action: object) -> None:
         if not action:
@@ -181,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
     # the answer stays open and gets one JSON line per step, so the page never has to ask again
     def read_conversations(self) -> None:
         if not self.server.reading.acquire(blocking=False):
-            return self.reply({"problem": "Brain is already reading. Wait for it, or stop it."}, 409)
+            return self.reply({"problem": "Yaana is already reading. Wait for it, or pause it."}, 409)
         self.server.stop_reading.clear()
         try:
             self.start_answer(200, "application/x-ndjson")
@@ -202,10 +196,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def read_with_claude(self) -> dict:
         try:
-            import extract
-            with store.only_reader():
-                return extract.run(SOURCE, HELPER, self.on_progress, READ_AT_ONCE)
-        except Stopped:
+            import reading
+            return reading.run("page", self.on_progress)
+        except journal.Paused:
             return {"stopped": True}
         except ConnectionError:
             raise
@@ -216,7 +209,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def on_progress(self, *step: object) -> None:
         if self.server.stop_reading.is_set():
-            raise Stopped
+            raise journal.Paused
         self.send_line({"step": step})
 
     def send_line(self, content: dict) -> None:
@@ -251,7 +244,7 @@ def open_page() -> None:
     # the address lets anyone who reads it in, so it is only shown when it is needed
     opened = webbrowser.open(address)
     # one line, because a program that opens the page in the background reads just that
-    print(f"{'Brain is open in your browser.' if opened else f'Open this address in your browser. It works once: {address}'} "
+    print(f"{'Yaana is open in your browser.' if opened else f'Open this address in your browser. It works once: {address}'} "
           f"It stops by itself after {STOP_AFTER_SECONDS // 60} minutes without use.", flush=True)
     try:
         server.serve_until_unused()

@@ -12,19 +12,20 @@ from pathlib import Path
 
 import check
 import old_files
+import schema
 from files import Problem, damaged, home, move_over, one_at_a_time, read_file, write
 from repository import project_of
 from wording import SMALL_WORDS, is_close, is_same_fact, meaning_words, plain_words
 
 ANSWERS = old_files.ANSWERS
 KINDS = old_files.KINDS
-# how sure one conversation makes Brain. Three clear signs or four hints reach what is needed, and so does one plain statement
+# how sure one conversation makes Yaana. Three clear signs or four hints reach what is needed, and so does one plain statement
 WEIGHTS = {"said": 0.90, "shown": 0.55, "hinted": 0.45}
 NEEDED = 0.90
 # a meaning is used only when its doubt is a third of its closest rival's, which takes about two conversations more
 CLEARLY_AHEAD = 3
 LIVE = "live:"
-# as sure as an assistant alone can make Brain about the user. Only their own messages or their click take it further
+# as sure as an assistant alone can make Yaana about the user. Only their own messages or their click take it further
 MOST_WITHOUT_THE_USER = 0.89
 MAY_BE_OLD_AFTER_DAYS = {"state": 14, "goal": 60}
 READ_WAIT_SECONDS = 4
@@ -35,22 +36,13 @@ MOST_WORDS_TOLD = 30
 MOST_QUESTIONS = 2
 LONGEST_WORD, LONGEST_MEANING = 5, 20
 MOST_TOPICS, LONGEST_TOPIC = 3, 3
-VERSION = 1
-# memories in one "rivals" group cannot all be true: meanings of one word, or a statement and what replaced it
-TABLES = """
-CREATE TABLE projects (key TEXT PRIMARY KEY, name TEXT NOT NULL);
-CREATE TABLE memories (place INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, project TEXT REFERENCES projects,
-    word TEXT NOT NULL, text TEXT NOT NULL, held_when TEXT NOT NULL, held_except TEXT NOT NULL, rivals TEXT NOT NULL,
-    answer TEXT, answered_at TEXT, skipped_at_chats INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE sightings (place INTEGER PRIMARY KEY, memory TEXT NOT NULL REFERENCES memories (id) ON DELETE CASCADE, chat TEXT NOT NULL,
-    said_at TEXT NOT NULL, basis TEXT NOT NULL, UNIQUE (memory, chat));
-CREATE TABLE topics (memory TEXT NOT NULL REFERENCES memories (id) ON DELETE CASCADE, name TEXT NOT NULL, UNIQUE (memory, name));
-CREATE TABLE conversations (chat TEXT PRIMARY KEY, read INTEGER NOT NULL, size INTEGER NOT NULL);
-"""
+# what can happen to a memory, as it is kept in its history
+FIRST_SEEN, BECAME_USED, DROPPED, REPLACED = "first seen", "became used", "dropped below 90", "replaced"
+MARKED_WRONG, TAKEN_BACK = "marked wrong", "answer taken back"
 
 
 def database_file() -> Path:
-    return home() / "brain.db"
+    return home() / "yaana.db"
 
 
 def is_reading() -> bool:
@@ -65,38 +57,49 @@ def is_reading() -> bool:
 
 def only_reader() -> AbstractContextManager:
     if is_reading():
-        raise Problem("Brain is already reading conversations. Wait for it, or stop it.")
+        raise Problem("Yaana is already reading conversations. Wait for it, or pause it.")
     return one_at_a_time("reading.db", 0)
 
 
 def plain_problem(error: sqlite3.Error) -> Problem:
     if isinstance(error, sqlite3.OperationalError) and re.search("locked|busy", str(error)):
-        return Problem(f"Nothing could be read or saved in {home()}, because another Brain is using it. Try again in a moment.")
+        return Problem(f"Nothing could be read or saved in {home()}, because another Yaana is using it. Try again in a moment.")
     if isinstance(error, sqlite3.OperationalError) and re.search("open|disk|full|readonly", str(error)):
         return Problem(f"Nothing could be read or saved in {home()}: {error}.")
     return Problem(f"{damaged(database_file())} ({error})")
 
 
 def make_database() -> None:
-    new = home() / "brain.db.tmp"
+    new = home() / "yaana.db.tmp"
     new.unlink(missing_ok=True)
     with closing(sqlite3.connect(new, isolation_level=None)) as db:
-        db.executescript(TABLES)
         db.execute("BEGIN")
+        schema.make_tables(db)
         take_in_old_files(db)
-        db.execute(f"PRAGMA user_version = {VERSION}")
+        schema.run_all(db, schema.KNOWN_HISTORY)
+        db.execute(f"PRAGMA user_version = {schema.VERSION}")
         db.execute("COMMIT")
     move_over(new, database_file())
 
 
-# "changes" is for writing. Reading alone never makes a file, so an unused Brain leaves nothing behind
+# old files are put away once they are in, so that a database that is lost never brings back what the user removed since
+def make_ready(changes: bool) -> None:
+    file, has_old_files = database_file(), any(path.is_file() for path in old_files.all_files())
+    is_ready = schema.version_of(file) != 1 if file.is_file() else not changes
+    if is_ready and not has_old_files:
+        return
+    with one_at_a_time():
+        if not file.is_file():
+            make_database()
+        schema.upgrade(file)
+        old_files.put_away()
+
+
+# "changes" is for writing. Reading alone never makes a file, so an unused Yaana leaves nothing behind
 @contextmanager
 def database(changes: bool = False) -> Iterator[sqlite3.Connection]:
-    if not database_file().is_file() and (changes or any(path.is_file() for path in old_files.all_files())):
-        with one_at_a_time():
-            if not database_file().is_file():
-                make_database()
     try:
+        make_ready(changes)
         with closing(connect(changes)) as db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN IMMEDIATE" if changes else "BEGIN")
@@ -106,17 +109,44 @@ def database(changes: bool = False) -> Iterator[sqlite3.Connection]:
         raise plain_problem(error) from error
 
 
+def standing(db: sqlite3.Connection) -> dict[str, dict]:
+    return {memory["id"]: memory for memory in load(db)}
+
+
+def what_happened(old: dict | None, new: dict) -> Iterator[str]:
+    old = old or {"used": False, "past": False, "answer": None, "is_new": True}
+    if "is_new" in old:
+        yield FIRST_SEEN
+    if new["answer"] != old["answer"]:
+        yield {None: TAKEN_BACK, "wrong": MARKED_WRONG}.get(new["answer"], f"answered {new['answer']}")
+    if new["used"] and not old["used"]:
+        yield BECAME_USED
+    if old["used"] and not new["used"] and new["answer"] != "wrong":
+        yield REPLACED if new["past"] else DROPPED
+
+
+# whatever changes a memory goes through here, so its history cannot miss a change. The list is filled when the change is done
+@contextmanager
+def changing(reading: int | None = None) -> Iterator[tuple[sqlite3.Connection, list[dict]]]:
+    events: list[dict] = []
+    with database(changes=True) as db:
+        before = standing(db)
+        yield db, events
+        events += [{"memory": name, "what": what} for name, memory in standing(db).items() for what in what_happened(before.get(name), memory)]
+        db.executemany("INSERT INTO events (memory, at, what, reading) VALUES (?, ?, ?, ?)", ((event["memory"], now(), event["what"], reading) for event in events))
+
+
 def connect(changes: bool) -> sqlite3.Connection:
     if not database_file().is_file():
         db = sqlite3.connect(":memory:", isolation_level=None)
-        db.executescript(TABLES)
+        schema.make_tables(db)
         return db
     db = sqlite3.connect(f"{database_file().absolute().as_uri()}?mode=rw", uri=True, isolation_level=None, timeout=30 if changes else READ_WAIT_SECONDS)
     try:
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version > VERSION:
-            raise Problem(f"The database {database_file()} was made by a newer Brain. Nothing was changed. Use that newer Brain.")
-        if version != VERSION:
+        if version > schema.VERSION:
+            raise Problem(f"The database {database_file()} was made by a newer Yaana. Nothing was changed. Use that newer Yaana.")
+        if version != schema.VERSION:
             raise damaged(database_file())
         db.execute("PRAGMA foreign_keys = ON")
         # what is erased must not stay readable in the file
@@ -229,7 +259,7 @@ def load(db: sqlite3.Connection) -> list[dict]:
         seen = sightings.get(row["id"], [])
         if not seen or any(sighting["basis"] not in WEIGHTS for sighting in seen):
             raise damaged(database_file())
-        found.append({**{name: row[name] for name in ("id", "kind", "project", "rivals", "answer", "answered_at", "skipped_at_chats")},
+        found.append({**{name: row[name] for name in ("id", "kind", "project", "rivals", "answer", "answered_at", "skipped_at_chats")}, "number": row["place"],
                       "word": check.one_line(row["word"]), "text": check.one_line(row["text"]), "when": check.one_line(row["held_when"]),
                       "except": check.one_line(row["held_except"]), "topics": topics.get(row["id"], []), "sightings": seen})
     work_out(found)
@@ -291,8 +321,13 @@ def same_word(one: dict, other: dict) -> bool:
 
 def is_repeat(old: dict, new: dict) -> bool:
     if new["kind"] in KINDS:
-        return plain_words(old["text"]) == plain_words(new["text"]) or old["kind"] == new["kind"] and is_same_fact(old["text"], new["text"])
+        may_be_close = old["kind"] == new["kind"] or old["answer"] == "wrong"
+        return plain_words(old["text"]) == plain_words(new["text"]) or may_be_close and is_same_fact(old["text"], new["text"])
     return is_close(old["text"], new["text"]) and (old["answer"] == "wrong" or all(not new[part] or is_close(old[part], new[part]) for part in ("when", "except")))
+
+
+def repeats_a_wrong_one(alike: list[dict], new: dict) -> dict | None:
+    return next((row for row in alike if row["answer"] == "wrong" and is_repeat(row, new)), None)
 
 
 def has_other_numbers(one: str, other: str) -> bool:
@@ -320,10 +355,10 @@ def add_topics(db: sqlite3.Connection, name: str, topics: list[str]) -> None:
 
 
 # one conversation counts once: seen again there, only a later time or a plainer sign is kept
-def add_sighting(db: sqlite3.Connection, name: str, chat: str, said_at: str, basis: str) -> bool:
+def add_sighting(db: sqlite3.Connection, name: str, chat: str, said_at: str, basis: str, reading: int | None = None) -> bool:
     old = db.execute("SELECT * FROM sightings WHERE memory = ? AND chat = ?", (name, chat)).fetchone()
     if not old:
-        db.execute("INSERT INTO sightings (memory, chat, said_at, basis) VALUES (?, ?, ?, ?)", (name, chat, said_at, basis))
+        db.execute("INSERT INTO sightings (memory, chat, said_at, basis, reading) VALUES (?, ?, ?, ?, ?)", (name, chat, said_at, basis, reading))
         return True
     plainer = WEIGHTS[basis] > WEIGHTS[old["basis"]]
     db.execute("UPDATE sightings SET basis = ? WHERE place = ?", (basis if plainer else old["basis"], old["place"]))
@@ -347,9 +382,12 @@ def join_rivals(db: sqlite3.Connection, name: str, other: str) -> None:
     db.execute("UPDATE memories SET rivals = (SELECT rivals FROM memories WHERE id = ?) WHERE rivals = (SELECT rivals FROM memories WHERE id = ?)", (other, name))
 
 
-def record(db: sqlite3.Connection, chat: str, found: dict, project: str | None) -> tuple[str, str]:
+def record(db: sqlite3.Connection, chat: str, found: dict, project: str | None, reading: int | None = None) -> tuple[str, str]:
     new, said_at = checked_memory(found), given_time(found.get("date") or now())
     alike = comparable(load(db), new, project)
+    wrong = repeats_a_wrong_one(alike, new)
+    if wrong:
+        return "known", wrong["id"]
     same = next((row for row in alike if row["id"] == found.get("same_as")), None)
     against = next((row for row in alike if row["id"] == found.get("against")), None)
     if same and has_other_numbers(same["text"], new["text"]):
@@ -360,7 +398,7 @@ def record(db: sqlite3.Connection, chat: str, found: dict, project: str | None) 
     name = same["id"] if same else add_memory(db, new, project, alike[0]["rivals"] if new["kind"] == "word" and alike else "")
     if same:
         reword(db, same, new, chat, said_at, found["basis"])
-    is_more = add_sighting(db, name, chat, said_at, found["basis"])
+    is_more = add_sighting(db, name, chat, said_at, found["basis"], reading)
     add_topics(db, name, new["topics"])
     if against and against["id"] != name and against["answer"] != "wrong":
         join_rivals(db, name, against["id"])
@@ -374,19 +412,23 @@ def add_project(db: sqlite3.Connection, folder: str | None) -> str:
 
 
 # "found" has kind, text and basis, and by kind also word, when, except, date, folder, topics, same_as and against
-def record_sighting(chat: str, found: dict) -> str:
+def record_seen(db: sqlite3.Connection, chat: str, found: dict, reading: int | None = None) -> str:
     if not isinstance(chat, str) or not chat or chat.startswith(LIVE):
         raise Problem("Not saved: the conversation has no id.")
     checked_memory(found)
-    with database(changes=True) as db:
-        return record(db, chat, found, add_project(db, found.get("folder")) if found["kind"] in KINDS else None)[0]
+    return record(db, chat, found, add_project(db, found.get("folder")) if found["kind"] in KINDS else None, reading)[0]
+
+
+def record_sighting(chat: str, found: dict) -> str:
+    with changing() as (db, _):
+        return record_seen(db, chat, found)
 
 
 # what a live assistant proposes is only a hint, whatever it says, and counts once for its whole session
 def hint(session: str, found: dict) -> None:
     given = {name: found[name] for name in ("kind", "text", "word", "when", "except", "topics") if name in found}
     checked_memory({**given, "basis": "hinted"})
-    with database(changes=True) as db:
+    with changing() as (db, _):
         record(db, LIVE + session, {**given, "basis": "hinted"}, None)
 
 
@@ -395,14 +437,16 @@ def save_fact(session: str, folder: str | None, kind: str, text: str, replaces: 
         raise Problem(f"Not saved: the kind must be one of {', '.join(KINDS)}.")
     given = {"kind": kind, "text": text, "topics": topics, "basis": "said", "against": replaces}
     new = checked_memory(given)
-    with database(changes=True) as db:
+    with changing() as (db, _):
         project = add_project(db, folder)
         facts = comparable(load(db), new, project)
         if replaces and not any(fact["id"] == replaces and fact["used"] for fact in facts):
             raise Problem(f"Not saved: there is no current fact {replaces} to replace. Search for its id first.")
+        if repeats_a_wrong_one(facts, new):
+            raise Problem("Not saved: the user marked this as wrong.")
         same = next((fact for fact in facts if plain_words(fact["text"]) == plain_words(new["text"])), None)
-        if same and same["answer"] == "wrong":
-            raise Problem("Not saved: the user marked this as wrong on Brain's page.")
+        if not same and not replaces:
+            same = next((fact for fact in facts if is_repeat(fact, new)), None)
         if same and same["id"] == replaces:
             return f"Already saved as {replaces}."
         name = same["id"] if same else add_memory(db, new, project)
@@ -418,11 +462,24 @@ def save_fact(session: str, folder: str | None, kind: str, text: str, replaces: 
 def answer(names: list[str], given: str | None) -> None:
     if given not in (*ANSWERS, None):
         raise Problem("The answer must be right, sometimes or wrong.")
-    with database(changes=True) as db:
+    with changing() as (db, _):
         for name in names:
             changed = db.execute("UPDATE memories SET answer = ?, answered_at = ? WHERE id = ?", (given, now() if given else None, name))
             if not changed.rowcount:
                 raise Problem("That memory is no longer there. Reload the page.")
+
+
+# gives back what the user had answered before "wrong". None means that nothing is marked wrong
+def undo_wrong() -> dict | None:
+    with changing() as (db, _):
+        last = db.execute("SELECT id, text FROM memories WHERE answer = 'wrong' ORDER BY answered_at DESC, place DESC LIMIT 1").fetchone()
+        if not last:
+            return None
+        earlier = db.execute("SELECT what FROM events WHERE memory = ? AND (what LIKE 'answered %' OR what IN (?, ?)) ORDER BY place DESC LIMIT 1 OFFSET 1",
+                             (last["id"], MARKED_WRONG, TAKEN_BACK)).fetchone()
+        given = earlier["what"].removeprefix("answered ") if earlier and earlier["what"].startswith("answered ") else None
+        db.execute("UPDATE memories SET answer = ?, answered_at = ? WHERE id = ?", (given, now() if given else None, last["id"]))
+        return dict(last)
 
 
 # only what showed in 2 or more conversations is worth a question. A skipped one comes back when it showed again
@@ -459,16 +516,6 @@ def topics_in_use(folder: str | None) -> list[str]:
     key = project_key(folder)
     used = Counter(topic for row in memories() if row["kind"] not in KINDS or row["project"] == key for topic in row["topics"])
     return [topic for topic, _ in used.most_common(MOST_TOPICS_SHOWN)]
-
-
-def chats_read() -> dict[str, dict]:
-    with database() as db:
-        return {row["chat"]: {"read": row["read"], "size": row["size"]} for row in db.execute("SELECT * FROM conversations")}
-
-
-def remember_chat(chat: str, read: int, size: int) -> None:
-    with database(changes=True) as db:
-        db.execute("INSERT OR REPLACE INTO conversations VALUES (?, ?, ?)", (chat, read, size))
 
 
 def latest(rows: list[dict], most: int) -> list[dict]:
@@ -541,10 +588,18 @@ def made_up_sightings(row: dict, known: list[str]) -> Iterator[tuple[str, str]]:
         yield chat, row["first"] if number == 0 and len(chats) > 1 else row["last"]
 
 
+def with_the_id_of_another(rows: list[dict]) -> list[dict]:
+    seen: set[str] = set()
+    return [row for row in rows if row["id"] in seen or seen.add(row["id"])]
+
+
 def take_in_old_files(db: sqlite3.Connection) -> None:
     read, projects = old_files.chats_read(), old_files.projects()
     rows = [(row, None) for row in [*old_files.statements(), *old_files.words()]] + [(fact, project["key"]) for project in projects for fact in project["facts"]]
-    db.executemany("INSERT INTO conversations VALUES (?, ?, ?)", ((chat, row["read"], row["size"]) for chat, row in read.items()))
+    for row in with_the_id_of_another([row for row, _ in rows]):
+        row["id"] = secrets.token_hex(4)
+    db.executemany("INSERT INTO conversations (chat, turns_read, size, state) VALUES (?, ?, ?, ?)",
+                   ((chat, row["read"], row["size"], "read" if row["size"] >= 0 else "part read") for chat, row in read.items()))
     db.executemany("INSERT INTO projects VALUES (?, ?)", ((project["key"], project["name"]) for project in projects))
     groups: dict[tuple, str] = {}
     for row, project in rows:
@@ -554,7 +609,7 @@ def take_in_old_files(db: sqlite3.Connection) -> None:
         add_topics(db, row["id"], row.get("topics") or [])
         known = [chat for chat, one in read.items() if row["id"].split("-")[0] in (one.get("counted") or [])]
         for chat, day in made_up_sightings(row, known):
-            add_sighting(db, row["id"], chat, given_time(day), row["basis"])
+            add_sighting(db, row["id"], f"{LIVE}{chat}" if row.get("is_claimed") else chat, given_time(day), row["basis"])
         if row["answer"]:
             db.execute("UPDATE memories SET answer = ?, answered_at = ? WHERE id = ?", (row["answer"], now(), row["id"]))
     names = {row["id"] for row, _ in rows}
@@ -582,7 +637,7 @@ def import_file(path: Path) -> tuple[int, int, list[str]]:
     except ValueError as error:
         raise Problem(f"{path} is not a JSON file ({error}).") from error
     added, repeated, refused = 0, 0, []
-    with database(changes=True) as db:
+    with changing() as (db, _):
         for label, row in rows_to_import(given):
             try:
                 is_new = import_row(db, row) == "new"
@@ -609,15 +664,15 @@ def erase_everything() -> None:
     with one_at_a_time():
         if database_file().is_file():
             erase_database()
-        for path in [home() / "map.json", *old_files.all_files(), *home().rglob("*.tmp")]:
+        for path in [home() / "map.json", schema.backup_of(database_file()), home() / "yaana.db.tmp", *old_files.all_files(), *old_files.put_away_files()]:
             path.unlink(missing_ok=True)
 
 
 def erase_database() -> None:
     try:
         with closing(connect(changes=True)) as db:
-            db.executescript("BEGIN IMMEDIATE; DELETE FROM topics; DELETE FROM sightings; DELETE FROM memories; DELETE FROM projects; "
-                             "DELETE FROM conversations; COMMIT; VACUUM;")
+            db.executescript("BEGIN IMMEDIATE; DELETE FROM topics; DELETE FROM sightings; DELETE FROM events; DELETE FROM memories; "
+                             "DELETE FROM conversations; DELETE FROM readings; DELETE FROM projects; COMMIT; VACUUM;")
     except (sqlite3.DatabaseError, Problem) as error:
         if isinstance(error, sqlite3.OperationalError):
             raise plain_problem(error) from error

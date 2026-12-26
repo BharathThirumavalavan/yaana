@@ -13,11 +13,13 @@ from unittest import mock
 
 import check
 import command_file
+import journal
+import schema
 import store
 import tools
 from repository import plain_address, project_of
 
-BRAIN = Path(__file__).with_name("brain.py")
+YAANA = Path(__file__).with_name("yaana.py")
 
 
 class WithHome(unittest.TestCase):
@@ -25,15 +27,18 @@ class WithHome(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
         self.top = Path(folder.name).resolve()
-        os.environ["BRAIN_HOME"] = str(self.top / "home")
-        self.addCleanup(os.environ.pop, "BRAIN_HOME")
+        os.environ["YAANA_HOME"] = str(self.top / "home")
+        self.addCleanup(os.environ.pop, "YAANA_HOME")
         os.environ["CLAUDE_CONFIG_DIR"] = str(self.top / "claude")
         self.addCleanup(os.environ.pop, "CLAUDE_CONFIG_DIR")
+        own_home = mock.patch.dict(os.environ, {"USERPROFILE": str(self.top / "me"), "HOME": str(self.top / "me")})
+        own_home.start()
+        self.addCleanup(own_home.stop)
         self.project = self.top / "project"
         self.project.mkdir()
 
-    def brain(self, *args, **more):
-        return subprocess.run([sys.executable, BRAIN, *args], capture_output=True, text=True, encoding="utf-8", timeout=60, **more)
+    def yaana(self, *args, **more):
+        return subprocess.run([sys.executable, YAANA, *args], capture_output=True, text=True, encoding="utf-8", timeout=60, **more)
 
     # "day" is the day of January 2026 on which it was seen
     def see(self, chat, text, basis="hinted", day=1, kind="preference", **more):
@@ -377,19 +382,22 @@ class OldFiles(WithHome):
         before = {path: path.read_bytes() for path in self.fill()}
         rows = {row["id"]: row for row in store.memories()}
         self.assertEqual({name: (row["confidence"], row["used"], row["chats"]) for name, row in rows.items() if not row["word"]}, {
-            "one": (91, True, 3), "two": (90, True, 1), "ree": (80, False, 2), "our": (100, True, 1), "ive": (100, True, 1), "six": (0, False, 8),
+            "one": (91, True, 3), "two": (55, False, 1), "ree": (80, False, 2), "our": (100, True, 1), "ive": (100, True, 1), "six": (0, False, 8),
             "new": (90, True, 1), "old": (9, False, 1)})
         self.assertEqual((rows["one"]["first"], rows["one"]["last"], rows["one"]["topics"]), ("2026-01-01", "2026-01-05", ["counting"]))
         self.assertEqual((rows["old"]["replaced_by"], store.project_names()), ("new", {"demo": "Demo"}))
         self.assertEqual({(row["word"], row["text"]): (row["used"], row["answer"]) for row in rows.values() if row["word"]}, {
             ("open", "put aside"): (False, None), ("open", "thrown away"): (False, None), ("picked", "put aside"): (False, None),
             ("picked", "thrown away"): (True, "right"), ("none", "put aside"): (False, "wrong"), ("none", "thrown away"): (False, "wrong")})
-        self.assertEqual(store.chats_read(), {"chat one": {"read": 5, "size": 9}})
+        row = journal.conversations()["chat one"]
+        self.assertEqual((row["turns_read"], row["size"], row["state"]), (5, 9, "read"))
         self.assertEqual(self.see("chat one", "Likes one", "shown"), "known")
-        self.assertEqual({path: path.read_bytes() for path in before}, before)
+        kept = {store.home() / "before-database" / path.relative_to(store.home()): content for path, content in before.items()}
+        self.assertEqual({path: path.read_bytes() for path in kept}, kept)
+        self.assertFalse([path for path in before if path.exists()])
         self.assertEqual(len(store.memories()), len(rows))
         store.erase_everything()
-        self.assertEqual((store.memories(), [path for path in before if path.exists()]), ([], []))
+        self.assertEqual((store.memories(), [path for path in kept if path.exists()]), ([], []))
 
     def test_a_damaged_old_file_stops_the_move(self):
         self.fill()
@@ -402,9 +410,30 @@ class OldFiles(WithHome):
         self.fill()
         self.assertEqual(self.sure("Likes one"), (91, True))
 
+    def test_what_an_assistant_only_claimed_is_still_learning(self):
+        self.write("about-you.json", {"statements": [self.statement("Likes one", basis="said", chats=9), self.statement("Likes two", basis="said", answer="right")]})
+        fact = {"kind": "decision", "said_on": "2026-01-03", "replaced_by": None}
+        self.write("projects/demo.json", {"name": "Demo", "facts": [{**fact, "id": "a", "text": "Exports are PDF files", "waiting": True}, {**fact, "id": "b", "text": "Runs offline"}]})
+        self.assertEqual({row["text"]: row["used"] for row in store.memories()},
+                         {"Likes one": False, "Likes two": True, "Exports are PDF files": False, "Runs offline": True})
+        self.see("a chat", "Likes one", "said")
+        self.assertTrue(self.row("Likes one")["used"])
+
+    def test_a_lost_database_never_brings_back_what_was_removed(self):
+        self.fill()
+        store.answer([self.row("Likes four")["id"]], "wrong")
+        store.database_file().rename(store.home() / "damaged.db")
+        self.assertEqual(store.memories(), [])
+        self.see("a", "Likes tabs")
+        self.assertEqual([row["text"] for row in store.memories()], ["Likes tabs"])
+
+    def test_odd_counts_and_double_ids_do_no_harm(self):
+        self.write("about-you.json", {"statements": [self.statement("Likes one", chats=0), self.statement("Likes none", id="one", chats=-1), self.statement("Likes many", chats=3_000_000)]})
+        self.assertEqual({row["text"]: row["chats"] for row in store.memories()}, {"Likes one": 1, "Likes none": 1, "Likes many": 1000})
+
     def test_programs_moving_at_once(self):
         self.fill()
-        running = [subprocess.Popen([sys.executable, "-c", "import store; print(len(store.memories()))"], cwd=BRAIN.parent, stdout=subprocess.PIPE) for _ in range(5)]
+        running = [subprocess.Popen([sys.executable, "-c", "import store; print(len(store.memories()))"], cwd=YAANA.parent, stdout=subprocess.PIPE) for _ in range(5)]
         self.assertEqual({program.communicate(timeout=60)[0].strip() for program in running}, {b"14"})
 
 
@@ -469,6 +498,21 @@ class Facts(WithHome):
         with self.assertRaisesRegex(store.Problem, "wrong"):
             self.save("Saves every second")
 
+    def test_a_wrong_fact_does_not_come_back_in_almost_the_same_words(self):
+        self.save("Exports go to the shared team folder")
+        store.answer([self.facts()[0]["id"]], "wrong")
+        for kind in store.KINDS:
+            with self.assertRaisesRegex(store.Problem, "wrong"):
+                self.save("Exports always go to the shared team folder".replace("always ", "") + " automatically", kind)
+        self.save("Exports go to a zip file")
+        zip_file = self.facts()[-1]["id"]
+        with self.assertRaisesRegex(store.Problem, "wrong"):
+            self.save("The exports go to the shared team folder automatically", replaces=zip_file)
+        self.assertEqual(self.see("a", "Exports go to the shared team folder automatically", "said", kind="decision", same_as=zip_file), "known")
+        self.assertEqual([row["text"] for row in self.facts() if row["used"]], ["Exports go to a zip file"])
+        for other in ("Exports never go to the shared team folder", "Exports go to the shared Berlin team folder", "Exports go to the shared team folder 2"):
+            self.assertRegex(self.save(other), "^Saved as")
+
     def test_saved_twice_and_other_projects(self):
         self.assertRegex(self.save("Use Postgres for storage"), "^Saved as")
         self.assertRegex(self.save("use postgres for storage!"), "^Already saved")
@@ -527,7 +571,7 @@ class Hidden(WithHome):
         with closing(sqlite3.connect(store.database_file())) as db:
             db.execute("UPDATE memories SET text = replace(text, ' ', ?)", (" " + HIDDEN.replace("\ud800", "") + "\n",))
             db.commit()
-        self.assertIn("- Prefers tea.", json.loads(self.brain("context", "--folder", ".").stdout)["text"])
+        self.assertIn("- Prefers tea.", json.loads(self.yaana("context", "--folder", ".").stdout)["text"])
         server = tools.ToolServer(str(self.project), True)
         for out in (server.instructions(), server.call("about_user", {})):
             self.assertIn("\n- Prefers tea.", out)
@@ -544,7 +588,7 @@ class Database(WithHome):
         self.see("a", "Prefers tea", "said")
         with closing(sqlite3.connect(store.database_file(), isolation_level=None)) as other, mock.patch.object(store, "READ_WAIT_SECONDS", 0.1):
             other.execute("BEGIN EXCLUSIVE")
-            with self.assertRaisesRegex(store.Problem, "another Brain is using it"):
+            with self.assertRaisesRegex(store.Problem, "another Yaana is using it"):
                 store.memories()
         self.assertEqual(self.sure("Prefers tea"), (90, True))
 
@@ -553,7 +597,7 @@ class Database(WithHome):
                 "  store.save_fact(sys.argv[2], sys.argv[1], 'decision', f'Choice {sys.argv[2]} {n}')\n"
                 "  store.record_sighting(sys.argv[2], {'kind': 'preference', 'text': f'Likes choice {sys.argv[2]} {n}', 'basis': 'said'})\n"
                 "  store.record_sighting(sys.argv[2], {'kind': 'preference', 'text': 'Prefers tea', 'basis': 'hinted'})\n")
-        running = [subprocess.Popen([sys.executable, "-c", code, str(self.project), name], cwd=BRAIN.parent, stderr=subprocess.PIPE)
+        running = [subprocess.Popen([sys.executable, "-c", code, str(self.project), name], cwd=YAANA.parent, stderr=subprocess.PIPE)
                    for name in ("red", "green", "blue", "grey")]
         for program in running:
             self.assertEqual(program.communicate(timeout=60)[1], b"")
@@ -569,10 +613,10 @@ class Database(WithHome):
                 with self.assertRaisesRegex(store.Problem, "damaged"):
                     action()
             self.assertEqual(store.database_file().read_bytes(), damage)
-        answer = json.loads(self.brain("context", "--folder", ".").stdout)
+        answer = json.loads(self.yaana("context", "--folder", ".").stdout)
         self.assertEqual(answer["text"], "")
         self.assertIn("damaged", answer["problem"])
-        self.assertEqual(self.brain("status").returncode, 1)
+        self.assertEqual(self.yaana("status").returncode, 1)
         server = tools.ToolServer(str(self.project), True)
         self.assertIn("damaged", server.answer("initialize", {})["instructions"])
         self.assertTrue(server.tool_result("about_user", {})["isError"])
@@ -582,9 +626,9 @@ class Database(WithHome):
     def test_a_newer_database_is_left_alone(self):
         self.see("a", "Prefers tea", "said")
         with closing(sqlite3.connect(store.database_file())) as db:
-            db.execute("PRAGMA user_version = 2")
+            db.execute("PRAGMA user_version = 3")
         before = store.database_file().read_bytes()
-        with self.assertRaisesRegex(store.Problem, "newer Brain"):
+        with self.assertRaisesRegex(store.Problem, "newer Yaana"):
             self.see("b", "Prefers tea", "said")
         self.assertEqual(store.database_file().read_bytes(), before)
 
@@ -595,38 +639,113 @@ class Database(WithHome):
         self.assertNotIn(b"elderflower", b"".join(path.read_bytes() for path in store.home().rglob("*") if path.is_file()))
 
 
+class Upgrade(WithHome):
+    def old_database(self):
+        self.see("a", "Prefers tea", "said")
+        self.see("a", "Prefers coffee")
+        self.word("a", "put aside for later")
+        store.answer([self.row("put aside for later")["id"]], "right")
+        store.answer([self.row("Prefers coffee")["id"]], "wrong")
+        rows = store.memories()
+        with closing(sqlite3.connect(store.database_file(), isolation_level=None)) as db:
+            kept = {table: db.execute(f"SELECT * FROM {table}").fetchall() for table in ("projects", "memories", "topics")}
+            kept["sightings"] = db.execute("SELECT place, memory, chat, said_at, basis FROM sightings").fetchall()
+        store.database_file().unlink()
+        with closing(sqlite3.connect(store.database_file(), isolation_level=None)) as db:
+            schema.run_all(db, schema.FIRST_TABLES)
+            for table, lines in kept.items():
+                for line in lines:
+                    db.execute(f"INSERT INTO {table} VALUES ({', '.join('?' * len(line))})", line)
+            db.execute("INSERT INTO conversations VALUES ('claude-code:x', 4, 90), ('claude-code:y', 2, -1)")
+            db.execute("PRAGMA user_version = 1")
+        return rows
+
+    def test_everything_moves_over_with_a_backup_and_only_once(self):
+        rows = self.old_database()
+        before = store.database_file().read_bytes()
+        self.assertEqual(store.memories(), rows)
+        self.assertEqual({name: (row["turns_read"], row["state"]) for name, row in journal.conversations().items()},
+                         {"claude-code:x": (4, "read"), "claude-code:y": (2, "part read")})
+        self.assertEqual([event["what"] for event in journal.history()[0]], ["first seen"] * 3 + ["marked wrong", "answered right"])
+        backup = schema.backup_of(store.database_file())
+        self.assertEqual(schema.version_of(backup), 1)
+        self.assertEqual(len(backup.read_bytes()), len(before))
+        after = store.database_file().read_bytes()
+        store.memories()
+        self.assertEqual(store.database_file().read_bytes(), after)
+        store.erase_everything()
+        self.assertFalse(backup.exists())
+
+    def test_a_move_that_fails_changes_nothing(self):
+        self.old_database()
+        before = store.database_file().read_bytes()
+        with mock.patch.object(schema, "KNOWN_HISTORY", "INSERT INTO nowhere VALUES (1)"), self.assertRaises(store.Problem):
+            store.memories()
+        self.assertEqual(store.database_file().read_bytes(), before)
+        self.assertEqual(len(store.memories()), 3)
+
+    def test_programs_upgrading_at_once(self):
+        self.old_database()
+        running = [subprocess.Popen([sys.executable, "-c", "import store; print(len(store.memories()))"], cwd=YAANA.parent, stdout=subprocess.PIPE) for _ in range(5)]
+        self.assertEqual({program.communicate(timeout=60)[0].strip() for program in running}, {b"3"})
+
+
 class Commands(WithHome):
-    def test_an_empty_brain_says_nothing_and_makes_nothing(self):
+    def test_an_empty_yaana_says_nothing_and_makes_nothing(self):
         before = time.monotonic()
-        self.assertEqual(json.loads(self.brain("context", "--folder", str(self.project)).stdout), {"text": ""})
+        self.assertEqual(json.loads(self.yaana("context", "--folder", str(self.project)).stdout), {"text": ""})
         self.assertLess(time.monotonic() - before, 1.5)
         self.assertFalse(store.home().exists())
 
     def test_setup_and_its_undo(self):
-        self.assertEqual(self.brain("setup").returncode, 0)
+        self.assertEqual(self.yaana("setup").returncode, 0)
         app = store.home() / "app.json"
-        self.assertEqual(json.loads(app.read_text(encoding="utf-8")), {"command": [sys.executable, str(BRAIN.resolve())], "version": 1})
+        self.assertEqual(json.loads(app.read_text(encoding="utf-8")), {"command": [sys.executable, str(YAANA.resolve())], "version": 1})
         written = command_file.path().read_text(encoding="utf-8")
-        self.assertEqual(command_file.path(), self.top / "claude" / "commands" / "init-brain.md")
-        line = command_file.shell_line([sys.executable, str(BRAIN.resolve()), "open", "--in-background"])
+        self.assertEqual(command_file.path(), self.top / "claude" / "commands" / "init-yaana.md")
+        line = command_file.shell_line([sys.executable, str(YAANA.resolve()), "open", "--in-background"])
         self.assertIn(f"\n!`{line}`\n", written)
         self.assertIn(f"Bash({line})", written)
-        self.assertEqual(self.brain("setup").returncode, 0)
+        self.assertEqual(self.yaana("setup").returncode, 0)
         self.see("a", "Prefers tea", "said")
-        self.assertIn("1 in use, 0 still learning", self.brain("status").stdout)
-        self.assertEqual(self.brain("setup", "--undo").returncode, 0)
+        self.assertIn("1 in use, 0 still learning", self.yaana("status").stdout)
+        self.assertEqual(self.yaana("setup", "--undo").returncode, 0)
         self.assertEqual((app.exists(), command_file.path().exists(), len(store.memories())), (False, False, 1))
-        self.assertEqual(self.brain("import", "missing.json").returncode, 1)
+        self.assertEqual(self.yaana("import", "missing.json").returncode, 1)
+
+    def test_the_terminal_command(self):
+        folder = self.top / "me" / ".local" / "bin"
+        self.assertEqual(self.yaana("setup").returncode, 0)
+        script = folder / ("yaana.cmd" if os.name == "nt" else "yaana")
+        for args, code, text in ((("status",), 0, "0 in use"), (("wrong", "7"), 1, "no number 7"), ((), 0, "It knows 0 things")):
+            done = subprocess.run([script, *args], capture_output=True, text=True, cwd=self.top, timeout=60)
+            self.assertEqual((done.returncode, text in done.stdout), (code, True), done)
+        script.write_text(script.read_text(encoding="utf-8") + "rem mine\n", encoding="utf-8")
+        edited = script.read_text(encoding="utf-8")
+        done = self.yaana("setup")
+        self.assertEqual((done.returncode, "left as it is" in done.stderr), (1, True))
+        self.assertEqual(self.yaana("setup", "--undo").returncode, 0)
+        self.assertEqual((script.read_text(encoding="utf-8"), command_file.path().exists()), (edited, False))
+
+    def test_files_that_are_not_yaanas_are_left(self):
+        mine = [store.home() / "app.json", store.home() / "notes.tmp", command_file.path().with_suffix(".tmp")]
+        for path in mine:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('{"mine": true}', encoding="utf-8")
+        self.assertEqual(self.yaana("setup", "--undo").returncode, 0)
+        self.assertEqual(self.yaana("setup", "--command-only").returncode, 0)
+        store.erase_everything()
+        self.assertEqual([path.read_text(encoding="utf-8") for path in mine], ['{"mine": true}'] * 3)
 
     def test_the_command_alone(self):
-        self.assertEqual(self.brain("setup", "--command-only").returncode, 0)
+        self.assertEqual(self.yaana("setup", "--command-only").returncode, 0)
         self.assertEqual((command_file.path().exists(), store.home().exists()), (True, False))
 
     def test_a_command_of_someone_else_is_left(self):
         command_file.path().parent.mkdir(parents=True)
         command_file.path().write_text("mine", encoding="utf-8")
-        self.assertEqual(self.brain("setup", "--command-only").returncode, 1)
-        self.assertEqual(self.brain("setup", "--undo").returncode, 0)
+        self.assertEqual(self.yaana("setup", "--command-only").returncode, 1)
+        self.assertEqual(self.yaana("setup", "--undo").returncode, 0)
         self.assertEqual(command_file.path().read_text(encoding="utf-8"), "mine")
 
     def test_opening_in_the_background_returns_with_the_first_line(self):
@@ -640,7 +759,7 @@ class Commands(WithHome):
 class ToolServer(WithHome):
     def talk(self, *requests, options=()):
         lines = [json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}) for n, (method, params) in enumerate(requests)]
-        done = self.brain("mcp", *options, input="\n".join(lines) + "\n", cwd=self.project)
+        done = self.yaana("mcp", *options, input="\n".join(lines) + "\n", cwd=self.project)
         self.assertEqual(done.stderr, "")
         return [json.loads(line).get("result") for line in done.stdout.splitlines()]
 

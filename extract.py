@@ -1,28 +1,28 @@
 import json
+import os
 import re
 import shutil
 import subprocess
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 
-import sources
 import store
 from store import Problem
+from wording import SMALL_WORDS
 
 WAIT_SECONDS = 600
 COPIED_WORDS = 8
 LONGEST_PIECE = 24000
 ASSISTANT_LETTERS = 400
-BAD_REPLIES_ALLOWED = 3
-HALF_READ = -1
 LONGEST_PHRASE = 4
 CLAUDE = "claude"
 KINDS = ("preference", *store.KINDS)
 FACT = ("fact",)
 BASES = {"said": "said", "did": "shown", "hinted": "hinted"}
 PARTS = ("kind", "text", "when", "except")
+WORDS_OF_ANY_WISH = SMALL_WORDS | set("prefer want like use give keep make need please".split())
 ONE_TIME = re.compile(r"(?i)\b(?:(?:just|only) (?:this|that|for|once)\b.{0,12}|(?:this|that) (?:one )?time|this once|for (?:now|today)|today only)\b")
 AGREES = re.compile(r"(?i)\W*(?:(?:yes|yeah|yep|sure|agreed|please do|go ahead|sounds good|good idea)\b|(?:ok(?:ay)?\W+)?do (?:that|it|so)\b)")
 LASTING = re.compile(r"(?i)\b(?:always|never|every|usually|generally|normally|from now on|in general|prefer|whenever)\b")
@@ -39,7 +39,10 @@ The assistant's messages only help you understand them.
 
 Kinds:
 - preference: how the user wants assistants to work or answer, in any project, and what the user checks or asks for as a
-  regular way of working
+  regular way of working. This includes what the user avoids or does not want, and what settled a misunderstanding: when the
+  user had to correct, repeat or rephrase and one way of answering then got things moving, put the situation in "when" and what
+  to do in "text" (when: "A fix failed and the fault is back", text: "Find the cause before changing anything again").
+  A fault from outside, or one slip put right at once, teaches nothing
 - goal: what the user's project is for
 - limit: what the user's project must or must not do, when the user means it as a rule and not as a passing description
 - decision: a choice the user made for the project and that still stands at the end
@@ -104,9 +107,8 @@ class BadReply(ValueError):
     pass
 
 
-def helpers() -> list[dict]:
-    return [{"id": CLAUDE, "label": "Claude Code", "stays_here": False, "ready": bool(shutil.which(CLAUDE)),
-             "note": "Sent to Anthropic, or the service Claude Code is set to use."}]
+def is_ready() -> bool:
+    return shutil.which(CLAUDE) is not None
 
 
 def ask(prompt: str) -> str:
@@ -118,7 +120,7 @@ def ask(prompt: str) -> str:
     try:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             done = subprocess.run(command, input=prompt, capture_output=True, encoding="utf-8", errors="replace", cwd=folder,
-                                  timeout=WAIT_SECONDS, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                  env={**os.environ, "YAANA_IS_READING": "1"}, timeout=WAIT_SECONDS, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired as error:
         raise Problem(f"Claude Code did not answer within {WAIT_SECONDS // 60} minutes.") from error
     except OSError as error:
@@ -173,8 +175,24 @@ def is_only_questions(text: str) -> bool:
     return all(sentence.rstrip().endswith("?") for sentence in sentences)
 
 
+def subjects(text: str) -> set[str]:
+    return set(store.meaning_words(" ".join(word for word in store.plain_words(text) if word not in WORDS_OF_ANY_WISH)))
+
+
 def shares_words(text: str, messages: list[dict]) -> bool:
-    return any(set(store.meaning_words(text)) & set(store.meaning_words(message["text"])) for message in messages)
+    return any(subjects(text) & subjects(message["text"]) for message in messages)
+
+
+# one shared word does not make it theirs: more of it must come from them than from the assistant before. What the assistant
+# says afterwards may only repeat them, so that counts against them only when it holds more of the idea
+def is_users_idea(text: str, messages: list[dict], piece: list[dict]) -> bool:
+    words, last = subjects(text), max(message["n"] for message in messages)
+    theirs = {word for message in messages for word in subjects(message["text"])}
+    user_words = {word for message in piece if message["who"] == "user" for word in subjects(message["text"])}
+    before, ever = ({word for message in piece if message["who"] != "user" and message["n"] < end for word in subjects(message["text"])} - user_words
+                    for end in (last, len(piece) + 1))
+    own = len(words & theirs)
+    return own > len(words & before) and own >= len(words & ever)
 
 
 # None means refused: only the user is evidence, by their own words or by agreeing to what the assistant had just proposed
@@ -186,11 +204,12 @@ def basis_of(found: dict, text: str, piece: list[dict]) -> tuple[str, str] | Non
     message, before = piece[place], [message for message in piece[max(place - 1, 0):place] if message["who"] != "user"]
     if "word" not in found and is_one_time(message["text"]):
         return None
-    if shares_words(text, [message]):
+    # the user typed the word itself, and what it means often shows only in how the assistant acted on it
+    if "word" in found and shares_words(text, [message]) or is_users_idea(text, [message], piece):
         basis = "hinted" if basis == "said" and is_only_questions(message["text"]) else basis
     elif AGREES.match(message["text"]) and shares_words(text, before):
         basis = "shown" if basis == "said" else basis
-    elif shares_words(text, [each for each in piece if each["who"] == "user"]) or not shares_words(text, piece):
+    elif is_users_idea(text, [each for each in piece if each["who"] == "user"], piece) or not shares_words(text, piece):
         basis = "hinted" if basis == "said" else basis
     else:
         return None
@@ -288,58 +307,3 @@ def seen_in(piece: list[dict], folder: str | None) -> list[dict | None]:
     kept = [checked(item_seen(found), found, piece, known) for found in items]
     kept += with_doubt([checked(word_seen(found, piece), found, piece, known) for found in words])
     return [seen and {**seen, "folder": folder, "topics": good_topics(found, in_use)} for seen, found in zip(kept, [*items, *words])]
-
-
-def record(seen: dict | None, chat: str) -> str:
-    if not seen or sort_of(seen["kind"], "") == FACT and not seen["folder"]:
-        return "refused"
-    try:
-        return store.record_sighting(chat, seen)
-    except ValueError as error:
-        if str(error).startswith("Not saved"):
-            return "refused"
-        raise
-
-
-def read_chat(chat: dict, result: dict, progress: Callable[[], object]) -> None:
-    folder = chat["folder"] if chat["folder"] and Path(chat["folder"]).is_dir() else None
-    for piece, reached in pieces(chat):
-        progress()
-        if any(message["who"] == "user" for message in piece):
-            answers = Counter(record(seen, chat["chat"]) for seen in seen_in(piece, folder))
-            result["proposed"] += answers["new"] + answers["stronger"]
-            result["refused"] += answers["refused"]
-        store.remember_chat(chat["chat"], reached, HALF_READ)
-    store.remember_chat(chat["chat"], chat["position"], chat["size"])
-    result["left"] -= 1
-
-
-def run(source: str, helper: str, on_progress: Callable[[int, int], object], limit: int = 20) -> dict:
-    result = {"chats": 0, "proposed": 0, "refused": 0, "left": 0, "problem": ""}
-    tried = total = damaged = bad_replies = 0
-    try:
-        if helper != CLAUDE:
-            raise Problem("Brain can only ask Claude Code for now.")
-        known = store.chats_read()
-        result["left"] = next((row["unread"] for row in sources.find() if row["id"] == source), 0)
-        total = min(limit, result["left"])
-        for chat in sources.read(source, known):
-            has_words = any(turn["who"] == "user" for turn in chat["turns"])
-            if has_words and tried == limit:
-                break
-            damaged += chat["damaged"]
-            try:
-                read_chat(chat, result, lambda done=tried: on_progress(done, total))
-                result["chats"] += has_words
-            except BadReply:
-                bad_replies += 1
-                if bad_replies == BAD_REPLIES_ALLOWED:
-                    raise Problem("Claude Code keeps answering in a form Brain cannot use. Try again later.") from None
-            tried += has_words
-    except Problem as problem:
-        result["problem"] = str(problem)
-    skipped = [f"{damaged} damaged lines or files were skipped." if damaged else "",
-               f"{bad_replies} conversations got an unusable answer and are read again next time." if bad_replies else ""]
-    result["problem"] = " ".join(part for part in (result["problem"], *skipped) if part)
-    on_progress(tried, total)
-    return result

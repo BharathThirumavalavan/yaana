@@ -1,3 +1,4 @@
+import bisect
 import json
 import os
 import re
@@ -7,14 +8,13 @@ from pathlib import Path
 from typing import BinaryIO
 
 import check
-import store
-from store import Problem
 
 SOURCE = "claude-code"
 LONGEST_LINE = 64 * 1024 * 1024
 ASSISTANT_LETTERS = 4000
 
-OPENING_TAG = re.compile(r"<([A-Za-z][\w-]*)(?:\s[^<>]*)?>")
+OPENING_TAG = re.compile(r"<([A-Za-z][\w-]*)(\s[^<>]*)?>")
+CLOSING_TAG = re.compile(r"</([A-Za-z][\w-]*(?:\s[^<>]*)?)>")
 UNBROKEN = re.compile(r"[!-~]{200,}")
 COMMAND_WORDS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 FENCED = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1[ \t]*$|\Z)", re.S | re.M)
@@ -33,19 +33,26 @@ def words_in(content: object) -> str:
     return "\n".join(text for text in texts if isinstance(text, str))
 
 
+# Claude Code closes pasted text with the same id it opened it with, so a plain closing tag inside the paste does not end it
 def tagged_parts_removed(text: str) -> str:
-    kept, place, never_closed = [], 0, set()
+    closings: dict[str, list[tuple[int, int]]] = {}
+    for tag in CLOSING_TAG.finditer(text):
+        closings.setdefault(tag[1].rstrip(), []).append(tag.span())
+    kept, place = [], 0
     for tag in OPENING_TAG.finditer(text):
-        if tag.start() < place or tag[1] in never_closed:
+        if tag.start() < place:
             continue
-        closing = f"</{tag[1]}>"
-        end = text.find(closing, tag.end())
-        if end < 0:
-            never_closed.add(tag[1])
-            continue
-        kept.append(text[place:tag.start()])
-        place = end + len(closing)
+        ends = (closing_after(closings.get(name, []), tag.end()) for name in (f"{tag[1]}{tag[2] or ''}".rstrip(), tag[1]))
+        end = next((end for end in ends if end), None)
+        if end:
+            kept.append(text[place:tag.start()])
+            place = end
     return "".join(kept) + text[place:]
+
+
+def closing_after(closings: list[tuple[int, int]], start: int) -> int | None:
+    place = bisect.bisect_left(closings, (start, start))
+    return closings[place][1] if place < len(closings) else None
 
 
 def pasted_lines_removed(text: str) -> str:
@@ -97,11 +104,14 @@ class Chat:
         if text.strip():
             self.turns.append({"who": who, "text": text if who == "user" else text[:ASSISTANT_LETTERS], "when": self.moment})
 
+    def outline(self) -> dict:
+        return {"size": self.size, "first_at": self.turns[0]["when"] if self.turns else None, "last_at": self.turns[-1]["when"] if self.turns else None}
+
     # shortcut: turns are counted, so a chat edited to the same length counts as read; keep message ids if that matters
     def after(self, start: int) -> dict:
         new = [{**turn, "text": cleaned(turn["text"]), "place": place} for place, turn in enumerate(self.turns[start:], start + 1)]
-        return {"chat": self.id, "source": SOURCE, "folder": self.folder, "when": self.moment[:10],
-                "turns": [turn for turn in new if turn["text"]], "position": len(self.turns), "damaged": self.damaged, "size": self.size}
+        return {**self.outline(), "chat": self.id, "folder": self.folder, "turns": [turn for turn in new if turn["text"]],
+                "position": len(self.turns), "damaged": self.damaged}
 
 
 def records(file: BinaryIO, chat: Chat) -> Iterator[dict]:
@@ -161,35 +171,28 @@ def session_files() -> list[Path]:
     return list(sessions_folder().glob("*/*.jsonl"))
 
 
-# what was read is remembered as turns and a file size, never as text
-def unread_files(known: dict[str, dict]) -> list[Path]:
-    unread = []
-    for path in session_files():
-        try:
-            now = path.stat()
-        except FileNotFoundError:
-            continue
-        if known.get(f"{SOURCE}:{path.stem}", {}).get("size") != now.st_size:
-            unread.append((now.st_mtime, path))
-    return [path for _, path in sorted(unread, reverse=True)]
+def id_of(path: Path) -> str:
+    return f"{SOURCE}:{path.stem}"
 
 
-def find() -> list[dict]:
-    chats = len(session_files())
-    return [{"id": SOURCE, "label": "Claude Code", "where": str(sessions_folder()), "chats": chats,
-             "unread": len(unread_files(store.chats_read()))}] if chats else []
+def opened(path: Path) -> Chat:
+    chat = Chat(path.stem)
+    chat.moment, chat.size = file_day(path), path.stat().st_size
+    with path.open("rb") as file:
+        read_claude(file, chat)
+    return chat
 
 
-# "known" is what store.chats_read() gives. The newest chats come first
-def read(source: str, known: dict[str, dict]) -> Iterator[dict]:
-    if source != SOURCE:
-        raise Problem("Brain reads only Claude Code conversations for now.")
-    for path in unread_files(known):
-        chat = Chat(path.stem)
-        try:
-            chat.moment, chat.size = file_day(path), path.stat().st_size
-            with path.open("rb") as file:
-                read_claude(file, chat)
-        except OSError:
-            chat.damaged += 1
-        yield chat.after(known.get(chat.id, {}).get("read", 0))
+# the turns after "start". A file that cannot be opened raises OSError
+def load(path: Path, start: int = 0) -> dict:
+    return opened(path).after(start)
+
+
+# cleaning is slow, so this stops at the first unread message of the user that has words left. "next_at" is its date, or None
+def glance(path: Path, start: int) -> dict:
+    chat = opened(path)
+    return {**chat.outline(), "next_at": next((turn["when"] for turn in chat.turns[start:] if turn["who"] == "user" and cleaned(turn["text"])), None)}
+
+
+def next_moment(chat: dict, reached: int) -> str | None:
+    return next((turn["when"] for turn in chat["turns"] if turn["who"] == "user" and turn["place"] > reached), None)

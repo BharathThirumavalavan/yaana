@@ -4,7 +4,7 @@ import unittest
 import memory_map
 import store
 import tools
-from test_brain import HIDDEN, WithHome
+from test_yaana import HIDDEN, WithHome
 
 
 class Topics(WithHome):
@@ -106,7 +106,7 @@ class Map(WithHome):
         store.erase_everything()
         self.assertFalse((store.home() / "map.json").exists())
 
-    def test_nothing_is_made_for_an_empty_brain(self):
+    def test_nothing_is_made_for_an_empty_yaana(self):
         self.assertEqual(self.draw()["nodes"], [])
         self.assertFalse(store.home().exists())
 
