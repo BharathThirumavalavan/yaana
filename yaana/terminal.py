@@ -5,9 +5,8 @@ import textwrap
 from collections.abc import Iterator
 from datetime import datetime
 
-import background
-import journal
-import store
+from yaana.learning import background, journal
+from yaana.memory import store
 
 WIDEST = 100
 MOST_HISTORY = 40
@@ -122,7 +121,7 @@ def set_background(turn: str | None, is_agreed: bool = False) -> int:
 
 
 def open_page() -> int:
-    import command_file
+    from yaana.assistant import command_file
     from yaana import ME
     print(command_file.open_in_background(ME))
     return 0
@@ -177,7 +176,7 @@ def show_event(what: str, text: str) -> None:
 def read(is_agreed: bool = False) -> int:
     if not may_start(is_agreed):
         return 1
-    import reading
+    from yaana.learning import reading
     screen = Screen()
     try:
         result = reading.run("terminal", screen.on_step, screen.on_read)

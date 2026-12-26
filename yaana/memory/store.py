@@ -10,12 +10,10 @@ from contextlib import AbstractContextManager, closing, contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-import check
-import old_files
-import schema
-from files import Problem, damaged, home, move_over, one_at_a_time, read_file, write
-from repository import project_of
-from wording import SMALL_WORDS, is_close, is_same_fact, meaning_words, plain_words
+from yaana.files import Problem, damaged, home, move_over, one_at_a_time, read_file, write
+from yaana.memory import check, old_files, schema
+from yaana.memory.repository import project_of
+from yaana.memory.wording import SMALL_WORDS, is_close, is_same_fact, meaning_words, plain_words
 
 ANSWERS = old_files.ANSWERS
 FACTS = old_files.KINDS

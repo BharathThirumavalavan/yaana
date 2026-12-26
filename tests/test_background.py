@@ -4,13 +4,10 @@ import os
 from contextlib import redirect_stdout
 from unittest import mock
 
-import background
-import yaana
-import files
-import journal
-import reading
-import store
-from test_reading import WithFolders
+from tests.helpers import WithFolders
+from yaana import cli, files
+from yaana.learning import background, journal
+from yaana.memory import store
 
 OTHERS = {"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "beep"}]}],
                                       "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": "hello"}]}]}}
@@ -19,13 +16,13 @@ OTHERS = {"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "co
 class Background(WithFolders):
     def setUp(self):
         super().setUp()
-        started = mock.patch("background.subprocess.Popen")
+        started = mock.patch("yaana.learning.background.subprocess.Popen")
         self.started = started.start()
         self.addCleanup(started.stop)
 
     def yaana(self, *args):
         with redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")) as out:
-            code = yaana.main(list(args))
+            code = cli.main(list(args))
             out.flush()
         return code, out.buffer.getvalue().decode()
 
@@ -51,7 +48,7 @@ class Background(WithFolders):
 
     def test_taking_yaana_away_turns_it_off(self):
         self.yaana("background", "on", "--yes")
-        with mock.patch("command_file.terminal_folder", return_value=self.top / "bin"):
+        with mock.patch("yaana.assistant.command_file.terminal_folder", return_value=self.top / "bin"):
             self.yaana("setup", "--undo")
         self.assertFalse(background.is_on())
 
@@ -74,7 +71,7 @@ class Background(WithFolders):
 
     def test_it_reads_only_while_it_is_on(self):
         self.save("claude/projects/p/one.jsonl", self.claude_line("Use short answers"))
-        with mock.patch("extract.ask", return_value='{"items": [], "words": []}') as asked:
+        with mock.patch("yaana.learning.extract.ask", return_value='{"items": [], "words": []}') as asked:
             self.yaana("read", "--quietly")
             asked.assert_not_called()
             self.yaana("background", "on", "--yes")
@@ -91,7 +88,7 @@ class Background(WithFolders):
         def answer(_):
             background.turn_off()
             return '{"items": [], "words": []}'
-        with mock.patch("extract.ask", side_effect=answer) as asked:
+        with mock.patch("yaana.learning.extract.ask", side_effect=answer) as asked:
             self.yaana("read", "--quietly")
         self.assertEqual(asked.call_count, 1)
         self.assertEqual(len(journal.to_read(journal.look())), 1)

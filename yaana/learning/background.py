@@ -2,9 +2,9 @@ import os
 import subprocess
 from pathlib import Path
 
-import command_file
-import files
-import journal
+from yaana import files
+from yaana.assistant import command_file
+from yaana.learning import journal
 
 ENDING = " read --by-itself"
 INSIDE = "YAANA_IS_READING"
@@ -79,7 +79,7 @@ def stop_when_off(*_: object) -> None:
 
 
 def read_quietly() -> None:
-    import reading
+    from yaana.learning import reading
     if not is_on() or not journal.to_read(journal.look()):
         return
     try:

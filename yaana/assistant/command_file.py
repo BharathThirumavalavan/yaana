@@ -4,7 +4,7 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
-import files
+from yaana import files
 
 MARK = "<!-- Written by Yaana's setup. Its undo removes this file. -->"
 

@@ -1,43 +1,13 @@
 import json
 import os
-import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-import extract
-import journal
-import reading
-import sources
-import store
-
-DAY = "2026-03-04T10:00:00Z"
-
-
-class WithFolders(unittest.TestCase):
-    def setUp(self):
-        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(folder.cleanup)
-        self.top = Path(folder.name).resolve()
-        self.project = self.top / "project"
-        self.project.mkdir()
-        places = {"YAANA_HOME": self.top / "home", "CLAUDE_CONFIG_DIR": self.top / "claude"}
-        change = mock.patch.dict(os.environ, {name: str(place) for name, place in places.items()})
-        change.start()
-        self.addCleanup(change.stop)
-
-    def save(self, name, *rows, end="\n"):
-        path = self.top / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("\n".join(row if isinstance(row, str) else json.dumps(row) for row in rows) + end, encoding="utf-8")
-        return path
-
-    def said(self):
-        return [(turn["who"], turn["text"]) for path in sources.session_files() for turn in sources.load(path)["turns"]]
-
-    def claude_line(self, text, kind="user", **more):
-        return {"type": kind, "timestamp": DAY, "cwd": str(self.project), "message": {"role": kind, "content": text}, **more}
+from tests.helpers import DAY, WithFolders
+from yaana.learning import extract, journal, reading, sources
+from yaana.memory import store
 
 
 class Sources(WithFolders):

@@ -3,7 +3,7 @@ import secrets
 import sys
 from pathlib import Path
 
-import store
+from yaana.memory import store
 
 LONGEST_INSTRUCTIONS = 4000
 GUIDE = ("Yaana keeps what it learned about the user, and dated facts about each project. Search its facts before "

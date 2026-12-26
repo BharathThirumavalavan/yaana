@@ -2,16 +2,16 @@ import contextlib
 import http.client
 import io
 import json
-import sys
+import socket
 import threading
-import types
+import time
 import unittest
 from unittest import mock
 
-import journal
-import page
-import store
-from test_yaana import WithHome
+from tests.helpers import WithHome
+from yaana.learning import journal
+from yaana.memory import store
+from yaana.web import page
 
 
 def http_status(server, path):
@@ -59,6 +59,14 @@ class Page(WithHome):
                 self.assertEqual(status, 403)
                 self.assertNotIn("Prefers", text)
         self.assertEqual(store.memories()[0]["answer"], None)
+
+    def test_a_refusal_arrives_when_the_rest_is_sent_late(self):
+        with socket.create_connection(self.server.server_address, timeout=20) as connection:
+            connection.sendall(b"POST /yaana/answer HTTP/1.1\r\nHost: evil.example\r\nContent-Length: 2\r\n\r\n")
+            time.sleep(0.2)
+            connection.sendall(b"{}")
+            time.sleep(0.2)
+            self.assertIn(b" 403 ", connection.recv(100))
 
     def test_the_opened_link_works_once(self):
         host = self.server.address.removeprefix("http://")
@@ -134,7 +142,7 @@ class Page(WithHome):
 
     def test_the_page_loads_only_its_own_files(self):
         for name in ("page.html", "page.css", "page.js", "parts.js", "engram.css"):
-            text = (page.HERE / "page" / name).read_text(encoding="utf-8").replace("http://www.w3.org/2000/svg", "")
+            text = (page.STATIC / name).read_text(encoding="utf-8").replace("http://www.w3.org/2000/svg", "")
             self.assertNotRegex(text, r"https?:|url\(//|innerHTML|eval\(", name)
         for path in page.FILES:
             self.assertEqual(http_status(self.server, path), 200)
@@ -143,7 +151,7 @@ class Page(WithHome):
         self.assertEqual({part: json.loads(self.ask("/reading")[1])[part] for part in ("chats", "read", "unread", "up_to")}, {"chats": 0, "read": 0, "unread": 0, "up_to": None})
 
     def read_with(self, run):
-        with mock.patch.dict(sys.modules, reading=types.SimpleNamespace(run=run)):
+        with mock.patch("yaana.learning.reading.run", run):
             lines = self.ask("/read", {})[1].splitlines()
         return [json.loads(line) for line in lines]
 

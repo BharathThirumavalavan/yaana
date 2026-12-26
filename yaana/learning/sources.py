@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import BinaryIO
 
-import check
+from yaana.memory import check
 
 SOURCE = "claude-code"
 LONGEST_LINE = 64 * 1024 * 1024

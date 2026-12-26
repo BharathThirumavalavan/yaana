@@ -1,10 +1,8 @@
-import json
 import unittest
 
-import memory_map
-import store
-import tools
-from test_yaana import HIDDEN, WithHome
+from tests.helpers import HIDDEN, WithHome
+from yaana.assistant import tools
+from yaana.memory import memory_map, store
 
 
 class Topics(WithHome):

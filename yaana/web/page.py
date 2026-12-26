@@ -2,17 +2,16 @@ import hmac
 import json
 import secrets
 import sqlite3
-import sys
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import journal
-import memory_map
-import store
+from yaana import ME
+from yaana.learning import journal
+from yaana.memory import memory_map, store
 
-HERE = Path(__file__).resolve().parent
+STATIC = Path(__file__).resolve().parent / "static"
 FILES = {"/": ("page.html", "text/html"), "/page.css": ("page.css", "text/css"), "/page.js": ("page.js", "text/javascript"),
          "/engram.css": ("engram.css", "text/css"), "/parts.js": ("parts.js", "text/javascript"),
          "/fonts/Unbounded.woff2": ("fonts/Unbounded.woff2", "font/woff2"),
@@ -27,7 +26,7 @@ STOP_AFTER_SECONDS = 15 * 60
 
 # forward slashes work in every shell
 def attach_command() -> str:
-    program, script = Path(sys.executable).as_posix(), (HERE / "yaana.py").as_posix()
+    program, script = (Path(part).as_posix() for part in ME)
     return f'claude mcp add --scope user yaana -- "{program}" "{script}" mcp'
 
 
@@ -42,7 +41,7 @@ def state() -> dict:
 
 
 def what_can_be_read() -> dict:
-    import extract
+    from yaana.learning import extract
     rows = journal.look()
     return {"chats": len(rows), **journal.progress(rows), "ready": extract.is_ready()}
 
@@ -95,7 +94,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.let_in() if self.server.use_code(code) else self.refuse()
         if place in FILES:
             name, kind = FILES[place]
-            return self.send((HERE / "page" / name).read_bytes(), kind if kind.startswith("font/") else f"{kind}; charset=utf-8")
+            return self.send((STATIC / name).read_bytes(), kind if kind.startswith("font/") else f"{kind}; charset=utf-8")
         if not self.has_session():
             return self.refuse()
         action = {"/state": state, "/reading": what_can_be_read}.get(place)
@@ -138,6 +137,10 @@ class Handler(BaseHTTPRequestHandler):
     def refuse(self) -> None:
         self.close_connection = True
         self.reply({"problem": "Refused. Open Yaana again with its open command."}, 403)
+        # Windows throws the answer away when a connection is closed with something still unread
+        size = self.headers.get("Content-Length", "")
+        if size.isascii() and size.isdigit():
+            self.rfile.read(min(int(size), MAX_BODY_BYTES))
 
     def run_action(self, action: object) -> None:
         if not action:
@@ -196,7 +199,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def read_with_claude(self) -> dict:
         try:
-            import reading
+            from yaana.learning import reading
             return reading.run("page", self.on_progress)
         except journal.Paused:
             return {"stopped": True}

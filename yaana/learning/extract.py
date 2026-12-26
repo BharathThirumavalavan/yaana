@@ -6,11 +6,10 @@ import subprocess
 import tempfile
 from collections import Counter
 from collections.abc import Iterator
-from pathlib import Path
 
-import store
-from store import Problem
-from wording import SMALL_WORDS
+from yaana.memory import store
+from yaana.memory.store import Problem
+from yaana.memory.wording import SMALL_WORDS
 
 WAIT_SECONDS = 600
 COPIED_WORDS = 8

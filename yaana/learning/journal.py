@@ -3,8 +3,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-import sources
-import store
+from yaana.learning import sources
+from yaana.memory import store
 
 UNREAD, PART_READ, READ, NOTHING, FAILED = "unread", "part read", "read", "nothing to read", "failed"
 TO_READ = (UNREAD, PART_READ, FAILED)

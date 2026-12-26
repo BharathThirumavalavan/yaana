@@ -2,7 +2,7 @@ import json
 from collections import Counter
 from collections.abc import Iterable
 
-import store
+from yaana.memory import store
 
 # how many memories fit at once, and the places they can take, as columns and rows
 WIDE, NARROW = (25, 6, 5), (12, 3, 5)

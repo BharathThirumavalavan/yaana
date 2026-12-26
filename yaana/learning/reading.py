@@ -1,11 +1,9 @@
 from collections.abc import Callable
 from pathlib import Path
 
-import extract
-import journal
-import sources
-import store
-from store import Problem
+from yaana.learning import extract, journal, sources
+from yaana.memory import store
+from yaana.memory.store import Problem
 
 BAD_REPLIES_ALLOWED = 3
 

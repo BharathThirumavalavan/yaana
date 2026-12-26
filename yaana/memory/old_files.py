@@ -2,8 +2,8 @@ from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
-import check
-from files import damaged, home, move_over, read_file
+from yaana.files import damaged, home, move_over, read_file
+from yaana.memory import check
 
 # Yaana kept JSON files before it had a database. They are read once and then put away as a backup
 ANSWERS = ("right", "sometimes", "wrong")
