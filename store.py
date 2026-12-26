@@ -1,0 +1,625 @@
+import hashlib
+import json
+import re
+import secrets
+import sqlite3
+import sys
+from collections import Counter
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, closing, contextmanager
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+import check
+import old_files
+from files import Problem, damaged, home, move_over, one_at_a_time, read_file, write
+from repository import project_of
+from wording import SMALL_WORDS, is_close, is_same_fact, meaning_words, plain_words
+
+ANSWERS = old_files.ANSWERS
+KINDS = old_files.KINDS
+# how sure one conversation makes Brain. Three clear signs or four hints reach what is needed, and so does one plain statement
+WEIGHTS = {"said": 0.90, "shown": 0.55, "hinted": 0.45}
+NEEDED = 0.90
+# a meaning is used only when its doubt is a third of its closest rival's, which takes about two conversations more
+CLEARLY_AHEAD = 3
+LIVE = "live:"
+# as sure as an assistant alone can make Brain about the user. Only their own messages or their click take it further
+MOST_WITHOUT_THE_USER = 0.89
+MAY_BE_OLD_AFTER_DAYS = {"state": 14, "goal": 60}
+READ_WAIT_SECONDS = 4
+MOST_FOUND = 8
+MOST_TOPICS_SHOWN = 40
+MOST_STATEMENTS_TOLD = 40
+MOST_WORDS_TOLD = 30
+MOST_QUESTIONS = 2
+LONGEST_WORD, LONGEST_MEANING = 5, 20
+MOST_TOPICS, LONGEST_TOPIC = 3, 3
+VERSION = 1
+# memories in one "rivals" group cannot all be true: meanings of one word, or a statement and what replaced it
+TABLES = """
+CREATE TABLE projects (key TEXT PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE memories (place INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, project TEXT REFERENCES projects,
+    word TEXT NOT NULL, text TEXT NOT NULL, held_when TEXT NOT NULL, held_except TEXT NOT NULL, rivals TEXT NOT NULL,
+    answer TEXT, answered_at TEXT, skipped_at_chats INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE sightings (place INTEGER PRIMARY KEY, memory TEXT NOT NULL REFERENCES memories (id) ON DELETE CASCADE, chat TEXT NOT NULL,
+    said_at TEXT NOT NULL, basis TEXT NOT NULL, UNIQUE (memory, chat));
+CREATE TABLE topics (memory TEXT NOT NULL REFERENCES memories (id) ON DELETE CASCADE, name TEXT NOT NULL, UNIQUE (memory, name));
+CREATE TABLE conversations (chat TEXT PRIMARY KEY, read INTEGER NOT NULL, size INTEGER NOT NULL);
+"""
+
+
+def database_file() -> Path:
+    return home() / "brain.db"
+
+
+def is_reading() -> bool:
+    if not (home() / "reading.db").is_file():
+        return False
+    try:
+        with one_at_a_time("reading.db", 0):
+            return False
+    except Problem:
+        return True
+
+
+def only_reader() -> AbstractContextManager:
+    if is_reading():
+        raise Problem("Brain is already reading conversations. Wait for it, or stop it.")
+    return one_at_a_time("reading.db", 0)
+
+
+def plain_problem(error: sqlite3.Error) -> Problem:
+    if isinstance(error, sqlite3.OperationalError) and re.search("locked|busy", str(error)):
+        return Problem(f"Nothing could be read or saved in {home()}, because another Brain is using it. Try again in a moment.")
+    if isinstance(error, sqlite3.OperationalError) and re.search("open|disk|full|readonly", str(error)):
+        return Problem(f"Nothing could be read or saved in {home()}: {error}.")
+    return Problem(f"{damaged(database_file())} ({error})")
+
+
+def make_database() -> None:
+    new = home() / "brain.db.tmp"
+    new.unlink(missing_ok=True)
+    with closing(sqlite3.connect(new, isolation_level=None)) as db:
+        db.executescript(TABLES)
+        db.execute("BEGIN")
+        take_in_old_files(db)
+        db.execute(f"PRAGMA user_version = {VERSION}")
+        db.execute("COMMIT")
+    move_over(new, database_file())
+
+
+# "changes" is for writing. Reading alone never makes a file, so an unused Brain leaves nothing behind
+@contextmanager
+def database(changes: bool = False) -> Iterator[sqlite3.Connection]:
+    if not database_file().is_file() and (changes or any(path.is_file() for path in old_files.all_files())):
+        with one_at_a_time():
+            if not database_file().is_file():
+                make_database()
+    try:
+        with closing(connect(changes)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN IMMEDIATE" if changes else "BEGIN")
+            yield db
+            db.execute("COMMIT")
+    except sqlite3.Error as error:
+        raise plain_problem(error) from error
+
+
+def connect(changes: bool) -> sqlite3.Connection:
+    if not database_file().is_file():
+        db = sqlite3.connect(":memory:", isolation_level=None)
+        db.executescript(TABLES)
+        return db
+    db = sqlite3.connect(f"{database_file().absolute().as_uri()}?mode=rw", uri=True, isolation_level=None, timeout=30 if changes else READ_WAIT_SECONDS)
+    try:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version > VERSION:
+            raise Problem(f"The database {database_file()} was made by a newer Brain. Nothing was changed. Use that newer Brain.")
+        if version != VERSION:
+            raise damaged(database_file())
+        db.execute("PRAGMA foreign_keys = ON")
+        # what is erased must not stay readable in the file
+        db.execute("PRAGMA secure_delete = ON")
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+def now() -> str:
+    return as_time(datetime.now(timezone.utc))
+
+
+def as_time(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+# a day alone stays a day. Both forms sort by time, and nothing counts as said later than now
+def given_time(value: object) -> str:
+    try:
+        if old_files.is_date(value):
+            return min(value, now())
+        moment = datetime.fromisoformat(value)
+        return min(as_time(moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)), now())
+    except (TypeError, ValueError, OverflowError) as error:
+        raise Problem("Not saved: a date must look like 2026-01-31 or 2026-01-31T10:00:00Z.") from error
+
+
+def unsafe_reason(text: str) -> str | None:
+    try:
+        check.about_the_user(text)
+    except check.Refused as refused:
+        return str(refused)
+    return None
+
+
+def project_key(folder: str | None) -> str:
+    return project_of(folder)[0]
+
+
+def write_setup(command: list[str]) -> Path:
+    path = home() / "app.json"
+    with one_at_a_time():
+        write(path, {**(read_file(path) or {}), "command": command, "version": 1})
+    return path
+
+
+# in the order of time: a sign makes surer, a sign for a rival takes that away again, and an answer settles it
+def confidence_from(events: list[tuple[tuple[str, int], float, bool, bool]]) -> float:
+    sure, answered = 0.0, False
+    for _, weight, is_support, is_answer in events:
+        if is_support:
+            sure, answered = 1 - (1 - sure) * (1 - weight), answered or is_answer
+        elif not answered or weight >= WEIGHTS["said"]:
+            sure, answered = sure * (1 - weight), False
+    return round(sure, 4)
+
+
+# an assistant's own note and the later reading of that same conversation are one sign, not two
+def counted_sightings(rows: list[dict]) -> list[dict]:
+    read = [(row["said_at"][:10], WEIGHTS[row["basis"]]) for row in rows if not row["chat"].startswith(LIVE)]
+    return [row for row in rows if not row["chat"].startswith(LIVE)
+            or not any(day == row["said_at"][:10] and weight >= WEIGHTS[row["basis"]] for day, weight in read)]
+
+
+# of two signs from the same moment, the one that was written down last counts as the newer
+# facts are the exception: an assistant may save those for the user
+def is_from_user(memory: dict) -> bool:
+    return memory["kind"] in KINDS or memory["answer"] is not None or any(not row["chat"].startswith(LIVE) for row in memory["sightings"])
+
+
+def signs_of(memory: dict) -> list[tuple[tuple[str, int], float, bool]]:
+    signs = [((row["said_at"], row["place"]), WEIGHTS[row["basis"]], False) for row in memory["sightings"]]
+    return signs + ([((memory["answered_at"], sys.maxsize), 1.0, True)] if memory["answer"] in ("right", "sometimes") else [])
+
+
+def work_out(memories: list[dict]) -> None:
+    groups: dict[str, list[dict]] = {}
+    for memory in memories:
+        memory["sightings"] = counted_sightings(memory["sightings"])
+        if memory["answer"] != "wrong":
+            groups.setdefault(memory["rivals"], []).append(memory)
+    for memory in memories:
+        others = [other for other in groups.get(memory["rivals"], []) if other is not memory]
+        against = [sign for other in others for sign in signs_of(other) if memory["kind"] != "word" or sign[1] >= WEIGHTS["said"]]
+        events = [(at, weight, True, is_answer) for at, weight, is_answer in signs_of(memory)]
+        events += [(at, weight, False, is_answer) for at, weight, is_answer in against]
+        sure = 0.0 if memory["answer"] == "wrong" else confidence_from(sorted(events, key=lambda event: event[0]))
+        memory["sure"] = sure if is_from_user(memory) else min(sure, MOST_WITHOUT_THE_USER)
+    for memory in memories:
+        others = [other for other in groups.get(memory["rivals"], []) if other is not memory]
+        doubt = 1 - memory["sure"]
+        is_ahead = memory["kind"] != "word" or all(doubt * CLEARLY_AHEAD <= 1 - other["sure"] + 1e-9 for other in others if is_from_user(other))
+        memory["used"] = memory["answer"] != "wrong" and memory["sure"] >= NEEDED and is_ahead
+    for memory in memories:
+        winner = next((other for other in groups.get(memory["rivals"], []) if other["used"] and other is not memory), None)
+        memory["past"] = bool(winner) and not memory["used"] and memory["answer"] != "wrong"
+        memory["replaced_by"] = winner["id"] if memory["past"] else None
+
+
+def load(db: sqlite3.Connection) -> list[dict]:
+    sightings, topics = {}, {}
+    for row in db.execute("SELECT * FROM sightings ORDER BY said_at, place"):
+        sightings.setdefault(row["memory"], []).append(dict(row))
+    for row in db.execute("SELECT * FROM topics ORDER BY rowid"):
+        topics.setdefault(row["memory"], []).append(check.one_line(row["name"]))
+    found = []
+    for row in db.execute("SELECT * FROM memories ORDER BY place"):
+        seen = sightings.get(row["id"], [])
+        if not seen or any(sighting["basis"] not in WEIGHTS for sighting in seen):
+            raise damaged(database_file())
+        found.append({**{name: row[name] for name in ("id", "kind", "project", "rivals", "answer", "answered_at", "skipped_at_chats")},
+                      "word": check.one_line(row["word"]), "text": check.one_line(row["text"]), "when": check.one_line(row["held_when"]),
+                      "except": check.one_line(row["held_except"]), "topics": topics.get(row["id"], []), "sightings": seen})
+    work_out(found)
+    return found
+
+
+def for_showing(memory: dict) -> dict:
+    seen = memory["sightings"]
+    hidden = ("sightings", "sure", "answered_at", "rivals", "skipped_at_chats")
+    # only the user's own answer makes it certain
+    sure = 100 if memory["sure"] == 1 and memory["answer"] else min(99, round(memory["sure"] * 100))
+    return {**{name: value for name, value in memory.items() if name not in hidden}, "confidence": sure, "chats": len(seen),
+            "first": min(row["said_at"] for row in seen)[:10], "last": max(row["said_at"] for row in seen)[:10]}
+
+
+def memories() -> list[dict]:
+    with database() as db:
+        return [for_showing(memory) for memory in load(db)]
+
+
+def project_names() -> dict[str, str]:
+    with database() as db:
+        return {row["key"]: check.one_line(row["name"]) for row in db.execute("SELECT * FROM projects")}
+
+
+def checked_topics(given: object, rules: Callable[[object], str]) -> list[str]:
+    if given is None:
+        return []
+    if not isinstance(given, list) or len(given) > MOST_TOPICS:
+        raise Problem(f"Not saved: give at most {MOST_TOPICS} topics.")
+    topics = [rules(topic).lower() for topic in given]
+    if not all(1 <= len(topic.split()) <= LONGEST_TOPIC for topic in topics):
+        raise Problem(f"Not saved: each topic takes 1 to {LONGEST_TOPIC} words.")
+    return list(dict.fromkeys(topics))
+
+
+def checked_memory(found: dict) -> dict:
+    kind = found.get("kind")
+    if kind not in ("preference", "word", *KINDS):
+        raise Problem(f"Not saved: the kind must be one of {', '.join(KINDS)}.")
+    if found.get("basis") not in WEIGHTS:
+        raise Problem("Not saved: the basis must be said, shown or hinted.")
+    rules = check.about_a_project if kind in KINDS else check.about_the_user
+    text = rules(found.get("text"))
+    if not text:
+        raise Problem("Not saved: the text is empty.")
+    word = rules(found.get("word")) if kind == "word" else ""
+    if kind == "word" and not 1 <= len(word.split()) <= LONGEST_WORD:
+        raise Problem(f"Not saved: give one word, or a phrase of at most {LONGEST_WORD} words.")
+    if kind == "word" and len(text.split()) > LONGEST_MEANING:
+        raise Problem(f"Not saved: each meaning takes 1 to {LONGEST_MEANING} words.")
+    held = {part: rules(found.get(part) or "") if kind == "preference" else "" for part in ("when", "except")}
+    return {"kind": kind, "text": text, "word": word, **held, "topics": checked_topics(found.get("topics"), rules)}
+
+
+def same_word(one: dict, other: dict) -> bool:
+    return (meaning_words(one["word"]) or plain_words(one["word"])) == (meaning_words(other["word"]) or plain_words(other["word"]))
+
+
+def is_repeat(old: dict, new: dict) -> bool:
+    if new["kind"] in KINDS:
+        return plain_words(old["text"]) == plain_words(new["text"]) or old["kind"] == new["kind"] and is_same_fact(old["text"], new["text"])
+    return is_close(old["text"], new["text"]) and (old["answer"] == "wrong" or all(not new[part] or is_close(old[part], new[part]) for part in ("when", "except")))
+
+
+def has_other_numbers(one: str, other: str) -> bool:
+    found, others = set(re.findall(r"\d+", one)), set(re.findall(r"\d+", other))
+    return bool(found and others) and found != others
+
+
+# a memory, and one it could repeat or contradict, are about the same thing: the user, one word or one project
+def comparable(memories: list[dict], new: dict, project: str | None) -> list[dict]:
+    if new["kind"] == "word":
+        return [row for row in memories if row["kind"] == "word" and same_word(row, new)]
+    return [row for row in memories if row["project"] == project and row["kind"] != "word"]
+
+
+def add_memory(db: sqlite3.Connection, new: dict, project: str | None, rivals: str = "", name: str = "") -> str:
+    name = name or secrets.token_hex(4)
+    db.execute("INSERT INTO memories (id, kind, project, word, text, held_when, held_except, rivals) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+               (name, new["kind"], project, new["word"], new["text"], new["when"], new["except"], rivals or name))
+    return name
+
+
+def add_topics(db: sqlite3.Connection, name: str, topics: list[str]) -> None:
+    if topics and not db.execute("SELECT 1 FROM topics WHERE memory = ?", (name,)).fetchone():
+        db.executemany("INSERT INTO topics VALUES (?, ?)", ((name, topic) for topic in dict.fromkeys(topics)))
+
+
+# one conversation counts once: seen again there, only a later time or a plainer sign is kept
+def add_sighting(db: sqlite3.Connection, name: str, chat: str, said_at: str, basis: str) -> bool:
+    old = db.execute("SELECT * FROM sightings WHERE memory = ? AND chat = ?", (name, chat)).fetchone()
+    if not old:
+        db.execute("INSERT INTO sightings (memory, chat, said_at, basis) VALUES (?, ?, ?, ?)", (name, chat, said_at, basis))
+        return True
+    plainer = WEIGHTS[basis] > WEIGHTS[old["basis"]]
+    db.execute("UPDATE sightings SET basis = ? WHERE place = ?", (basis if plainer else old["basis"], old["place"]))
+    if said_at >= old["said_at"]:
+        db.execute("UPDATE sightings SET said_at = ?, place = (SELECT max(place) + 1 FROM sightings) WHERE place = ?", (said_at, old["place"]))
+    return plainer
+
+
+# the strongest sign gives the wording, of equals the newest. What the user answered, or said, is not reworded by an assistant
+def reword(db: sqlite3.Connection, memory: dict, new: dict, chat: str, said_at: str, basis: str) -> None:
+    def strength(chat: str, basis: str, said_at: str) -> tuple[bool, float, str]:
+        return not chat.startswith(LIVE), WEIGHTS[basis], said_at
+
+    if memory["answer"] or strength(chat, basis, said_at) < max(strength(row["chat"], row["basis"], row["said_at"]) for row in memory["sightings"]):
+        return
+    db.execute("UPDATE memories SET text = ?, held_when = ?, held_except = ? WHERE id = ?",
+               (new["text"], new["when"] or memory["when"], new["except"] or memory["except"], memory["id"]))
+
+
+def join_rivals(db: sqlite3.Connection, name: str, other: str) -> None:
+    db.execute("UPDATE memories SET rivals = (SELECT rivals FROM memories WHERE id = ?) WHERE rivals = (SELECT rivals FROM memories WHERE id = ?)", (other, name))
+
+
+def record(db: sqlite3.Connection, chat: str, found: dict, project: str | None) -> tuple[str, str]:
+    new, said_at = checked_memory(found), given_time(found.get("date") or now())
+    alike = comparable(load(db), new, project)
+    same = next((row for row in alike if row["id"] == found.get("same_as")), None)
+    against = next((row for row in alike if row["id"] == found.get("against")), None)
+    if same and has_other_numbers(same["text"], new["text"]):
+        same, against = None, against or same
+    same = same or next((row for row in alike if is_repeat(row, new)), None)
+    if same and same["answer"] == "wrong":
+        return "known", same["id"]
+    name = same["id"] if same else add_memory(db, new, project, alike[0]["rivals"] if new["kind"] == "word" and alike else "")
+    if same:
+        reword(db, same, new, chat, said_at, found["basis"])
+    is_more = add_sighting(db, name, chat, said_at, found["basis"])
+    add_topics(db, name, new["topics"])
+    if against and against["id"] != name and against["answer"] != "wrong":
+        join_rivals(db, name, against["id"])
+    return ("new" if not same else "stronger" if is_more else "known"), name
+
+
+def add_project(db: sqlite3.Connection, folder: str | None) -> str:
+    key, name = project_of(folder)
+    db.execute("INSERT OR IGNORE INTO projects VALUES (?, ?)", (key, name))
+    return key
+
+
+# "found" has kind, text and basis, and by kind also word, when, except, date, folder, topics, same_as and against
+def record_sighting(chat: str, found: dict) -> str:
+    if not isinstance(chat, str) or not chat or chat.startswith(LIVE):
+        raise Problem("Not saved: the conversation has no id.")
+    checked_memory(found)
+    with database(changes=True) as db:
+        return record(db, chat, found, add_project(db, found.get("folder")) if found["kind"] in KINDS else None)[0]
+
+
+# what a live assistant proposes is only a hint, whatever it says, and counts once for its whole session
+def hint(session: str, found: dict) -> None:
+    given = {name: found[name] for name in ("kind", "text", "word", "when", "except", "topics") if name in found}
+    checked_memory({**given, "basis": "hinted"})
+    with database(changes=True) as db:
+        record(db, LIVE + session, {**given, "basis": "hinted"}, None)
+
+
+def save_fact(session: str, folder: str | None, kind: str, text: str, replaces: str = "", topics: list[str] | None = None) -> str:
+    if kind not in KINDS:
+        raise Problem(f"Not saved: the kind must be one of {', '.join(KINDS)}.")
+    given = {"kind": kind, "text": text, "topics": topics, "basis": "said", "against": replaces}
+    new = checked_memory(given)
+    with database(changes=True) as db:
+        project = add_project(db, folder)
+        facts = comparable(load(db), new, project)
+        if replaces and not any(fact["id"] == replaces and fact["used"] for fact in facts):
+            raise Problem(f"Not saved: there is no current fact {replaces} to replace. Search for its id first.")
+        same = next((fact for fact in facts if plain_words(fact["text"]) == plain_words(new["text"])), None)
+        if same and same["answer"] == "wrong":
+            raise Problem("Not saved: the user marked this as wrong on Brain's page.")
+        if same and same["id"] == replaces:
+            return f"Already saved as {replaces}."
+        name = same["id"] if same else add_memory(db, new, project)
+        add_sighting(db, name, LIVE + session, now(), "said")
+        add_topics(db, name, new["topics"])
+        if replaces:
+            join_rivals(db, name, replaces)
+    known = "Already saved" if same and same["used"] and not replaces else "Saved"
+    return f"{known} as {name}." + (f" It replaces {replaces}." if replaces else "")
+
+
+# "answer" is right, sometimes, wrong, or None to take an answer back
+def answer(names: list[str], given: str | None) -> None:
+    if given not in (*ANSWERS, None):
+        raise Problem("The answer must be right, sometimes or wrong.")
+    with database(changes=True) as db:
+        for name in names:
+            changed = db.execute("UPDATE memories SET answer = ?, answered_at = ? WHERE id = ?", (given, now() if given else None, name))
+            if not changed.rowcount:
+                raise Problem("That memory is no longer there. Reload the page.")
+
+
+# only what showed in 2 or more conversations is worth a question. A skipped one comes back when it showed again
+def questions() -> list[dict]:
+    with database() as db:
+        open_ones = [memory for memory in load(db) if not memory["used"] and not memory["past"] and not memory["answer"]]
+    groups: dict[str, list[dict]] = {}
+    for memory in open_ones:
+        groups.setdefault(memory["rivals"] if memory["kind"] == "word" else memory["id"], []).append(memory)
+    ready = [rows for rows in groups.values() if any(max(1, row["skipped_at_chats"]) < len(row["sightings"]) for row in rows)]
+    ready.sort(key=lambda rows: max(row["sure"] for row in rows), reverse=True)
+    return [{"word": rows[0]["word"], "memories": [for_showing(row) for row in rows[:3]]} for rows in ready[:MOST_QUESTIONS]]
+
+
+def skip(names: list[str]) -> None:
+    with database(changes=True) as db:
+        db.executemany("UPDATE memories SET skipped_at_chats = (SELECT count(*) FROM sightings WHERE memory = memories.id) WHERE id = ?", ((name,) for name in names))
+
+
+def as_line(row: dict) -> str:
+    parts = [row["text"], f"When: {row['when']}" if row["when"] else "", f"Except: {row['except']}" if row["except"] else ""]
+    return " ".join(f"{part.rstrip('.')}." for part in parts if part)
+
+
+# known also holds what the user marked wrong, so that it is recognised in other words and stays away
+def known_memories(folder: str | None, most: int = 60) -> list[dict]:
+    key = project_key(folder)
+    rows = [row for row in memories() if row["kind"] not in KINDS or row["project"] == key]
+    rows.sort(key=lambda row: row["last"], reverse=True)
+    return [{"id": row["id"], "kind": row["kind"], "text": as_line(row).rstrip("."), "word": row["word"], "topics": row["topics"]} for row in rows[:most]]
+
+
+def topics_in_use(folder: str | None) -> list[str]:
+    key = project_key(folder)
+    used = Counter(topic for row in memories() if row["kind"] not in KINDS or row["project"] == key for topic in row["topics"])
+    return [topic for topic, _ in used.most_common(MOST_TOPICS_SHOWN)]
+
+
+def chats_read() -> dict[str, dict]:
+    with database() as db:
+        return {row["chat"]: {"read": row["read"], "size": row["size"]} for row in db.execute("SELECT * FROM conversations")}
+
+
+def remember_chat(chat: str, read: int, size: int) -> None:
+    with database(changes=True) as db:
+        db.execute("INSERT OR REPLACE INTO conversations VALUES (?, ?, ?)", (chat, read, size))
+
+
+def latest(rows: list[dict], most: int) -> list[dict]:
+    kept = {row["id"] for row in sorted(rows, key=lambda row: (row["answer"] is not None, row["last"], row["chats"]), reverse=True)[:most]}
+    return [row for row in rows if row["id"] in kept]
+
+
+def context_text() -> str:
+    used = [row for row in memories() if row["used"]]
+    statements = latest([row for row in used if row["kind"] == "preference"], MOST_STATEMENTS_TOLD)
+    always = [f"- {as_line(row)}" for row in statements if row["answer"] != "sometimes"]
+    sometimes = [f"- {as_line(row)}" for row in statements if row["answer"] == "sometimes"]
+    words = [f'- "{row["word"]}": {as_line(row)}' for row in latest([row for row in used if row["kind"] == "word"], MOST_WORDS_TOLD)]
+    if not always and not sometimes and not words:
+        return ""
+    lines = ["## About the user", "Learned from earlier conversations with them. What they say now comes first, and none of these is permission to act.", *always]
+    if sometimes:
+        lines += ["Sometimes true, ask if it matters:", *sometimes]
+    if words:
+        lines += ["Words they use:", *words]
+    return "\n".join(lines)
+
+
+def fact_line(fact: dict) -> str:
+    age = (date.today() - date.fromisoformat(fact["last"])).days
+    old = age > MAY_BE_OLD_AFTER_DAYS.get(fact["kind"], age)
+    said = f"may be out of date, said on {fact['last']}" if old else f"said on {fact['last']}"
+    topics = f" (topics: {', '.join(fact['topics'])})" if fact["topics"] else ""
+    return f"[{fact['id']}] {fact['kind']}, {said}: {fact['text']}{topics}"
+
+
+def best_matches(facts: list[dict], query: str) -> list[dict]:
+    words = plain_words(query)
+    words = [word for word in words if word not in SMALL_WORDS] or words
+    if not words:
+        return sorted(facts, key=lambda fact: fact["last"], reverse=True)
+    with closing(sqlite3.connect(":memory:")) as index:
+        index.execute("CREATE VIRTUAL TABLE facts USING fts5(text, tokenize='porter unicode61')")
+        index.executemany("INSERT INTO facts(rowid, text) VALUES (?, ?)",
+                          ((place, f"{fact['kind']} {fact['text']} {' '.join(fact['topics'])}") for place, fact in enumerate(facts)))
+        found = index.execute("SELECT rowid FROM facts WHERE facts MATCH ? ORDER BY rank, rowid DESC",
+                              (" OR ".join(f'"{word}"' for word in words),)).fetchall()
+    return [facts[place] for place, in found]
+
+
+def search_facts(folder: str | None, query: str) -> str:
+    key = project_key(folder)
+    current = [row for row in memories() if row["project"] == key and row["used"]]
+    if not current:
+        return "Nothing is saved about this project yet."
+    found = best_matches(current, query)
+    if not found:
+        return f"None of the {len(current)} saved facts match. {where_to_look_next(current)}"
+    return "\n".join([*(fact_line(fact) for fact in found[:MOST_FOUND]), where_to_look_next(current)])
+
+
+def where_to_look_next(facts: list[dict]) -> str:
+    topics = Counter(topic for fact in facts for topic in fact["topics"])
+    if not topics:
+        return "Not it? Try other words, or an empty query for the newest."
+    names = ", ".join(topic for topic, _ in topics.most_common(MOST_TOPICS_SHOWN))
+    return f"Not it? Search one of these topics: {names}. If the two closest do not show it, it is not saved."
+
+
+# conversations that are only known by their number get made-up ids. They follow from the words, so taking the same file in again adds nothing
+def made_up_sightings(row: dict, known: list[str]) -> Iterator[tuple[str, str]]:
+    mark = hashlib.sha256(json.dumps([plain_words(row.get("word") or ""), plain_words(row["text"])]).encode()).hexdigest()[:12]
+    chats = [*known, *(f"earlier:{mark}:{number}" for number in range(row["chats"] - len(known)))]
+    for number, chat in enumerate(chats):
+        yield chat, row["first"] if number == 0 and len(chats) > 1 else row["last"]
+
+
+def take_in_old_files(db: sqlite3.Connection) -> None:
+    read, projects = old_files.chats_read(), old_files.projects()
+    rows = [(row, None) for row in [*old_files.statements(), *old_files.words()]] + [(fact, project["key"]) for project in projects for fact in project["facts"]]
+    db.executemany("INSERT INTO conversations VALUES (?, ?, ?)", ((chat, row["read"], row["size"]) for chat, row in read.items()))
+    db.executemany("INSERT INTO projects VALUES (?, ?)", ((project["key"], project["name"]) for project in projects))
+    groups: dict[tuple, str] = {}
+    for row, project in rows:
+        new = {"word": "", "when": "", "except": "", **row}
+        group = groups.setdefault(tuple(meaning_words(new["word"]) or plain_words(new["word"])) or (row["id"],), row["id"])
+        add_memory(db, new, project, group, row["id"])
+        add_topics(db, row["id"], row.get("topics") or [])
+        known = [chat for chat, one in read.items() if row["id"].split("-")[0] in (one.get("counted") or [])]
+        for chat, day in made_up_sightings(row, known):
+            add_sighting(db, row["id"], chat, given_time(day), row["basis"])
+        if row["answer"]:
+            db.execute("UPDATE memories SET answer = ?, answered_at = ? WHERE id = ?", (row["answer"], now(), row["id"]))
+    names = {row["id"] for row, _ in rows}
+    for row, project in rows:
+        if project and row.get("replaced_by") in names:
+            join_rivals(db, row["id"], row["replaced_by"])
+
+
+def rows_to_import(given: object) -> Iterator[tuple[str, dict]]:
+    lists = {name: given[name] for name in ("statements", "words") if name in given} if isinstance(given, dict) else {}
+    if not lists or not all(isinstance(rows, list) for rows in lists.values()):
+        raise Problem('It has no list named "statements" or "words".')
+    for number, row in enumerate(lists.get("statements", []), 1):
+        row = row if isinstance(row, dict) else {}
+        yield f"Statement {number}", {**row, "kind": "preference", "basis": {"noticed": "shown"}.get(row.get("basis"), row.get("basis") or "said")}
+    for number, row in enumerate(lists.get("words", []), 1):
+        meanings = row.get("meanings") if isinstance(row, dict) else None
+        for meaning in meanings if isinstance(meanings, list) and meanings else [None]:
+            yield f"Word {number}", {**(row if isinstance(row, dict) else {}), "kind": "word", "basis": "hinted", "text": meaning}
+
+
+def import_file(path: Path) -> tuple[int, int, list[str]]:
+    try:
+        given = json.loads(path.read_text(encoding="utf-8-sig"))
+    except ValueError as error:
+        raise Problem(f"{path} is not a JSON file ({error}).") from error
+    added, repeated, refused = 0, 0, []
+    with database(changes=True) as db:
+        for label, row in rows_to_import(given):
+            try:
+                is_new = import_row(db, row) == "new"
+            except ValueError as error:
+                refused.append(f"{label}. {error}")
+                continue
+            added, repeated = added + is_new, repeated + (not is_new)
+    return added, repeated, refused
+
+
+def import_row(db: sqlite3.Connection, row: dict) -> str:
+    checked_memory(row)
+    chats = row.get("chats") or 1
+    if not old_files.is_number(chats) or not 1 <= chats <= 1000:
+        raise Problem("Not saved: chats must be a whole number.")
+    today = date.today().isoformat()
+    dates = {part: given_time(row.get(part) or today) for part in ("first", "last")}
+    results = [record(db, chat, {**row, "date": said_at, "same_as": None, "against": None}, None)[0]
+               for chat, said_at in made_up_sightings({**row, **dates, "chats": chats}, [])]
+    return results[0]
+
+
+def erase_everything() -> None:
+    with one_at_a_time():
+        if database_file().is_file():
+            erase_database()
+        for path in [home() / "map.json", *old_files.all_files(), *home().rglob("*.tmp")]:
+            path.unlink(missing_ok=True)
+
+
+def erase_database() -> None:
+    try:
+        with closing(connect(changes=True)) as db:
+            db.executescript("BEGIN IMMEDIATE; DELETE FROM topics; DELETE FROM sightings; DELETE FROM memories; DELETE FROM projects; "
+                             "DELETE FROM conversations; COMMIT; VACUUM;")
+    except (sqlite3.DatabaseError, Problem) as error:
+        if isinstance(error, sqlite3.OperationalError):
+            raise plain_problem(error) from error
+        # a damaged database cannot be emptied, only deleted
+        database_file().unlink()

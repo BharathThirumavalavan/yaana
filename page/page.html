@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Brain</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="engram.css">
+  <link rel="stylesheet" href="page.css">
+</head>
+<body>
+  <div class="eg-film eg-film--live" aria-hidden="true"></div>
+  <header id="host">
+    <div>
+      <h1 class="display-md">Hello again!</h1>
+      <p id="greeting" class="body-lg">This is Brain.</p>
+    </div>
+  </header>
+  <main>
+    <div id="problems" role="alert"></div>
+    <div class="eg-tabs">
+      <div role="tablist" aria-label="Pages" class="eg-tabs__list">
+        <button type="button" role="tab" id="tab-map" aria-controls="map" aria-selected="true">Map</button>
+        <button type="button" role="tab" id="tab-about" aria-controls="about" aria-selected="false" tabindex="-1">About you</button>
+        <button type="button" role="tab" id="tab-projects" aria-controls="projects" aria-selected="false" tabindex="-1">Projects</button>
+        <button type="button" role="tab" id="tab-told" aria-controls="told" aria-selected="false" tabindex="-1">Assistant</button>
+      </div>
+    </div>
+    <section id="map" role="tabpanel" aria-labelledby="tab-map" tabindex="-1">
+      <div id="map-head" class="head"></div>
+      <div id="reading" tabindex="-1" aria-label="Reading"></div>
+      <a id="skip" href="#picked">Skip the picture</a>
+      <div class="workspace">
+        <div>
+          <div id="picture" class="eg-map" role="group" aria-label="Map of connected memories"></div>
+          <ul class="legend caption">
+            <li><i class="kept"></i>In use</li>
+            <li><i class="waits"></i>Still learning, not used yet</li>
+            <li><i class="hub"></i>A project or topic</li>
+          </ul>
+          <div id="map-note"></div>
+        </div>
+        <aside id="picked" tabindex="-1" aria-label="The memory you picked"></aside>
+      </div>
+    </section>
+    <section id="about" role="tabpanel" aria-labelledby="tab-about" tabindex="-1" hidden></section>
+    <section id="projects" role="tabpanel" aria-labelledby="tab-projects" tabindex="-1" hidden></section>
+    <section id="told" role="tabpanel" aria-labelledby="tab-told" tabindex="-1" hidden></section>
+  </main>
+  <footer>
+    <p>Everything is kept on this computer, in <span id="home"></span></p>
+    <button type="button" id="erase" class="eg-btn eg-btn--secondary">Erase everything</button>
+  </footer>
+  <p id="news" class="label" role="status"></p>
+  <dialog id="confirm" class="eg-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+    <div class="eg-dialog__eyes" aria-hidden="true"></div>
+    <div class="eg-dialog__head"><h2 id="confirm-title">Erase everything?</h2></div>
+    <div class="eg-dialog__body"><p id="confirm-text">This deletes every statement about you, your words and every project fact, and which conversations were read. It cannot be undone.</p></div>
+    <div class="eg-dialog__foot">
+      <button type="button" id="keep" class="eg-btn" autofocus>Keep everything</button>
+      <button type="button" id="erase-now" class="eg-btn eg-btn--ghost">Erase everything</button>
+    </div>
+  </dialog>
+  <noscript>Brain's page needs JavaScript.</noscript>
+  <script src="parts.js"></script>
+  <script src="page.js"></script>
+</body>
+</html>
