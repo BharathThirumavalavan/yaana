@@ -18,9 +18,13 @@ from repository import project_of
 from wording import SMALL_WORDS, is_close, is_same_fact, meaning_words, plain_words
 
 ANSWERS = old_files.ANSWERS
-KINDS = old_files.KINDS
-# how sure one conversation makes Yaana. Three clear signs or four hints reach what is needed, and so does one plain statement
-WEIGHTS = {"said": 0.90, "shown": 0.55, "hinted": 0.45}
+FACTS = old_files.KINDS
+# how the work is done differs from project to project, so it is kept with its project and told only there
+WAY = "way of working"
+KINDS = (*FACTS, WAY)
+# how sure one conversation makes Yaana. Three clear signs or four hints reach what is needed, and so does one plain statement.
+# "asked" is a wish that may have been for one task only, so it takes a second conversation
+WEIGHTS = {"said": 0.90, "asked": 0.70, "shown": 0.55, "hinted": 0.45}
 NEEDED = 0.90
 # a meaning is used only when its doubt is a third of its closest rival's, which takes about two conversations more
 CLEARLY_AHEAD = 3
@@ -33,6 +37,8 @@ MOST_FOUND = 8
 MOST_TOPICS_SHOWN = 40
 MOST_STATEMENTS_TOLD = 40
 MOST_WORDS_TOLD = 30
+MOST_WAYS_TOLD = 20
+LONGEST_CONTEXT = 18_000
 MOST_QUESTIONS = 2
 LONGEST_WORD, LONGEST_MEANING = 5, 20
 MOST_TOPICS, LONGEST_TOPIC = 3, 3
@@ -216,7 +222,7 @@ def counted_sightings(rows: list[dict]) -> list[dict]:
 # of two signs from the same moment, the one that was written down last counts as the newer
 # facts are the exception: an assistant may save those for the user
 def is_from_user(memory: dict) -> bool:
-    return memory["kind"] in KINDS or memory["answer"] is not None or any(not row["chat"].startswith(LIVE) for row in memory["sightings"])
+    return memory["kind"] in FACTS or memory["answer"] is not None or any(not row["chat"].startswith(LIVE) for row in memory["sightings"])
 
 
 def signs_of(memory: dict) -> list[tuple[tuple[str, int], float, bool]]:
@@ -301,7 +307,7 @@ def checked_memory(found: dict) -> dict:
     if kind not in ("preference", "word", *KINDS):
         raise Problem(f"Not saved: the kind must be one of {', '.join(KINDS)}.")
     if found.get("basis") not in WEIGHTS:
-        raise Problem("Not saved: the basis must be said, shown or hinted.")
+        raise Problem(f"Not saved: the basis must be one of {', '.join(WEIGHTS)}.")
     rules = check.about_a_project if kind in KINDS else check.about_the_user
     text = rules(found.get("text"))
     if not text:
@@ -433,8 +439,8 @@ def hint(session: str, found: dict) -> None:
 
 
 def save_fact(session: str, folder: str | None, kind: str, text: str, replaces: str = "", topics: list[str] | None = None) -> str:
-    if kind not in KINDS:
-        raise Problem(f"Not saved: the kind must be one of {', '.join(KINDS)}.")
+    if kind not in FACTS:
+        raise Problem(f"Not saved: the kind must be one of {', '.join(FACTS)}.")
     given = {"kind": kind, "text": text, "topics": topics, "basis": "said", "against": replaces}
     new = checked_memory(given)
     with changing() as (db, _):
@@ -523,19 +529,26 @@ def latest(rows: list[dict], most: int) -> list[dict]:
     return [row for row in rows if row["id"] in kept]
 
 
-def context_text() -> str:
+def context_text(folder: str | None = None) -> str:
     used = [row for row in memories() if row["used"]]
     statements = latest([row for row in used if row["kind"] == "preference"], MOST_STATEMENTS_TOLD)
     always = [f"- {as_line(row)}" for row in statements if row["answer"] != "sometimes"]
     sometimes = [f"- {as_line(row)}" for row in statements if row["answer"] == "sometimes"]
     words = [f'- "{row["word"]}": {as_line(row)}' for row in latest([row for row in used if row["kind"] == "word"], MOST_WORDS_TOLD)]
-    if not always and not sometimes and not words:
+    key = project_key(folder) if folder else None
+    ways = [f"- {as_line(row)}" for row in latest([row for row in used if row["kind"] == WAY and row["project"] == key], MOST_WAYS_TOLD)]
+    if not always and not sometimes and not words and not ways:
         return ""
     lines = ["## About the user", "Learned from earlier conversations with them. What they say now comes first, and none of these is permission to act.", *always]
     if sometimes:
         lines += ["Sometimes true, ask if it matters:", *sometimes]
     if words:
         lines += ["Words they use:", *words]
+    if ways:
+        lines += ["How they work in this project only:", *ways]
+    # a program that starts sessions refuses a text that is too long, and would then tell nothing at all
+    while len("\n".join(lines)) > LONGEST_CONTEXT:
+        lines.pop()
     return "\n".join(lines)
 
 

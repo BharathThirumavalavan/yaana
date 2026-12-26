@@ -22,15 +22,15 @@ yaana import <file>          add statements and words from a JSON file
 yaana setup                  add the yaana command and /init-yaana, and let other programs find Yaana
 yaana setup --command-only   only add /init-yaana
 yaana setup --undo           take all of these away again; what Yaana learned stays
-yaana context --folder <path>     print what an assistant is told about you, as JSON
+yaana context --folder <path>     print what an assistant is told about you, and how you work in that project, as JSON
 yaana mcp [--folder <path>]       run the tool server that an assistant starts by itself"""
 ME = [sys.executable, str(Path(__file__).resolve())]
 
 
 # another program reads this output, so it is JSON whatever goes wrong
-def print_context() -> None:
+def print_context(folder: str | None) -> None:
     try:
-        answer = {"text": store.context_text()}
+        answer = {"text": store.context_text(folder)}
     except (OSError, ValueError, sqlite3.Error) as error:
         answer = {"text": "", "problem": str(error)}
     print(json.dumps(answer))
@@ -145,7 +145,7 @@ def run(options: argparse.Namespace) -> int:
 
 def main(args: list[str]) -> int:
     if args[:1] == ["context"]:
-        print_context()
+        print_context(args[2] if args[1:2] == ["--folder"] and len(args) > 2 else None)
         return 0
     options = options_from(args)
     if options.command != "mcp":

@@ -501,7 +501,7 @@ class Facts(WithHome):
     def test_a_wrong_fact_does_not_come_back_in_almost_the_same_words(self):
         self.save("Exports go to the shared team folder")
         store.answer([self.facts()[0]["id"]], "wrong")
-        for kind in store.KINDS:
+        for kind in store.FACTS:
             with self.assertRaisesRegex(store.Problem, "wrong"):
                 self.save("Exports always go to the shared team folder".replace("always ", "") + " automatically", kind)
         self.save("Exports go to a zip file")

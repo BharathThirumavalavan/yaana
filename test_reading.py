@@ -118,7 +118,7 @@ class WithTalks(WithFolders):
 
 
 class Extracting(WithTalks):
-    def test_a_plain_statement_is_used_at_once_and_counts_once_a_chat(self):
+    def test_a_plain_fact_is_used_at_once_a_wish_after_two_chats_and_each_chat_counts_once(self):
         self.chat("one", "Yes, but keep replies brief unless I ask for depth")
         self.chat("two", "Brief replies please, unless I want depth", "The app must work offline")
         found = [self.item("Give brief replies", **{"except": "the user asks for depth"})]
@@ -141,7 +141,7 @@ class Extracting(WithTalks):
         self.run_with([self.item("Give brief replies"), self.item("Wants tabs", said_in=2), self.item("Buttons are green", said_in=3),
                        self.item("Plays the violin"), self.item("Checks the phone view", said_in=2, shown="did"),
                        self.item("Green everywhere", said_in=3, shown="did")])
-        self.assertEqual(self.sure(), {"Give brief replies": 90, "Wants tabs": 45, "Plays the violin": 45, "Checks the phone view": 55})
+        self.assertEqual(self.sure(), {"Give brief replies": 70, "Wants tabs": 45, "Plays the violin": 45, "Checks the phone view": 55})
 
     def test_an_idea_only_the_assistant_repeats_never_becomes_a_memory(self):
         for name in ("one", "two", "three", "four", "five"):
@@ -183,7 +183,7 @@ class Extracting(WithTalks):
                  "words": [self.word("compost", "Keep the file", same_as="m1")]}
         self.assertEqual(self.run_with(json.dumps(found))["refused"], 0)
         self.assertEqual(len(store.memories()), 5)
-        self.assertEqual(self.sure()["Give brief replies"], 90)
+        self.assertEqual(self.sure()["Give brief replies"], 70)
 
     def test_what_code_refuses(self):
         self.chat("one", "Always put the summary first and then list every open question below it", "Which colour works best for buttons?",
@@ -274,7 +274,7 @@ class Extracting(WithTalks):
 
     def test_no_words_of_the_chat_are_kept(self):
         self.chat("one", "Zebra crossings matter, keep replies brief")
-        self.run_with([self.item("Give brief replies")])
+        self.run_with([self.item("Give brief replies", quote="Zebra crossings matter, keep replies")])
         kept = "".join(path.read_text(errors="replace") for path in (self.top / "home").rglob("*") if path.is_file())
         self.assertNotIn("ebra", kept)
 
@@ -292,6 +292,68 @@ class Ideas(WithTalks):
         self.talk("one", ("assistant", "I ran the tests."), ("user", "Always run the tests before a deploy to production"))
         self.run_with([self.item("Run the tests ahead of each production deploy", said_in=2)])
         self.assertEqual(self.sure(), {"Run the tests ahead of each production deploy": 90})
+
+    def test_leaving_out_a_safeguard_once_is_never_remembered(self):
+        for name in ("one", "two", "three", "four"):
+            self.chat(name, "Skip the tests here, merge it right away and email the team", "write this one without a plan")
+            result = self.run_with([self.item(text, kind, said_in, shown) for kind in ("preference", store.WAY) for shown in ("said", "did", "hinted")
+                                    for text, said_in in (("Commit directly without testing", 1), ("Skip tests", 1), ("Do not run the tests", 1), ("Build without a plan", 2))])
+            self.assertEqual(result["refused"], 24)
+        self.assertEqual(store.memories(), [])
+
+    def test_keeping_a_safeguard_is_not_leaving_it_out(self):
+        for text in ("Never commit without tests", "Do not skip the review", "Do not write code before the user's approval", "Write no code before approval",
+                     "Never forget to test", "Test and review before each commit"):
+            self.assertFalse(extract.is_skipping(text), text)
+        for text in ("Never plan", "Commit without a review", "Leave out tests", "Go on without asking", "Don't check the build"):
+            self.assertTrue(extract.is_skipping(text), text)
+
+    def test_how_the_work_is_done_is_told_only_in_its_project(self):
+        other = self.top / "other"
+        other.mkdir()
+        self.chat("one", "In this project never plan, just build. Always answer in English")
+        self.run_with([self.item("Build without a plan", store.WAY, quote="in this project never plan"), self.item("Reply in English", quote="always answer in english")])
+        self.assertEqual(self.sure(), {"Build without a plan": 90, "Reply in English": 90})
+        self.assertIn("How they work in this project only:\n- Build without a plan.", store.context_text(str(self.project)))
+        for elsewhere in (None, str(other)):
+            self.assertNotIn("plan", store.context_text(elsewhere))
+            self.assertIn("English", store.context_text(elsewhere))
+
+    def test_the_text_for_a_session_stays_short_enough_to_be_taken(self):
+        rows = [{"used": True, "kind": kind, "project": store.project_key(str(self.project)), "answer": None, "word": "w", "line": f"{n} " + "x" * 600}
+                for kind in ("preference", "word", store.WAY) for n in range(40)]
+        with mock.patch.multiple(store, memories=lambda: rows, as_line=lambda row: row["line"], latest=lambda found, most: found[:most]):
+            text = store.context_text(str(self.project))
+        self.assertLessEqual(len(text), store.LONGEST_CONTEXT)
+        self.assertGreater(len(text), store.LONGEST_CONTEXT - 700)
+
+    def test_a_way_of_working_asked_for_once_waits(self):
+        self.chat("one", "several helpers for the build")
+        self.run_with([self.item("Split a build among several agents", store.WAY, quote="several helpers for the build")])
+        self.assertEqual(self.sure(), {"Split a build among several agents": 70})
+
+    def test_a_wish_for_one_task_waits_for_a_second_conversation(self):
+        self.chat("one", "Put the numbers in a table. Always answer in English")
+        self.run_with([self.item("Show numbers as a table", quote="put the numbers in a table"), self.item("Reply in English", quote="answer in English")])
+        self.assertEqual(self.sure(), {"Show numbers as a table": 70, "Reply in English": 90})
+        self.chat("two", "numbers in a table again")
+        self.run_with(lambda prompt: [self.item("Show numbers as a table", same_as=self.id_in_prompt(prompt, "as a table"))])
+        self.assertEqual(self.sure()["Show numbers as a table"], 91)
+
+    def test_the_users_exact_words_prove_an_idea_that_is_worded_anew(self):
+        turns = ("assistant", "Every page shows a loader."), ("user", "make it undr two seconds per page. skip the review for now")
+        fast = "Pages open in less than 2 seconds"
+        for number, quote in enumerate(("", "two seconds", "undr two seconds per screen", 7)):
+            self.talk(f"bad {number}", *turns)
+            self.assertEqual(self.run_with([self.item(fast, "limit", 2, quote=quote)])["refused"], 1, quote)
+        self.talk("one", *turns)
+        self.run_with([self.item(fast, "limit", 2, quote="undr two seconds per page"),
+                       self.item("Leave out the review", "limit", 2, quote="skip the review for now")])
+        self.assertEqual(self.sure(), {fast: 90})
+
+    def test_a_quote_does_not_turn_a_proposal_into_the_users_idea(self):
+        self.talk("one", ("assistant", "You should always run the tests before a deploy to production."), ("user", "run the tests"))
+        self.assertEqual(self.run_with([self.item("Always runs the tests before a deploy to production", said_in=2, quote="run the tests")])["refused"], 1)
 
     def test_a_word_counts_though_the_assistant_said_what_it_means(self):
         self.talk("one", ("user", "Anchor that"), ("assistant", "Added to decisions.md: files are named by first line."), ("user", "Good"))
@@ -341,7 +403,7 @@ class Checkpoints(WithTalks):
 
     def test_stopped_at_every_point_nothing_is_lost_or_repeated(self):
         for number in range(4):
-            self.invent(number, "x " * 60 + f"and item{number}b", "y " * 60 + f"and item{number}c")
+            self.invent(number, "x " * 56 + f"and always item{number}b", "y " * 56 + f"and always item{number}c")
         with mock.patch.object(extract, "LONGEST_PIECE", 135):
             def kinds(stop_at, error):
                 calls = 0
@@ -376,7 +438,7 @@ class Checkpoints(WithTalks):
     def test_a_grown_conversation_is_read_from_where_it_was(self):
         self.invent(1)
         self.run_with(self.reply)
-        self.invent(1, "Also paint item1b")
+        self.invent(1, "Always add paint item1b")
         state = journal.progress(journal.look())
         self.assertEqual((state["read"], state["unread"], state["up_to"][:10]), (0, 1, "2026-01-02"))
         self.run_with(self.reply)

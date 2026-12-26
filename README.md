@@ -6,12 +6,13 @@ A small program that learns how you work from your Claude Code conversations and
 nothing waits for you to confirm it. It keeps three things:
 
 - **About you**: short statements about how you like to work.
+- **Ways of working**: how you want the work done in one project, such as planning, testing and commits. Told only in that project.
 - **Your words**: what you mean by words you use in your own sense.
 - **Project facts**: short dated sentences about each project's goals, limits, decisions and current state, found by searching.
 
 ## When something is used
 
-Each memory counts the conversations it showed in. One plain statement of yours makes it 90% sure. Clear signs need three
+Each memory counts the conversations it showed in. One plain fact, or a wish with a word like "always", makes it 90% sure. Any other wish may be for one task, so it takes a second conversation (70, 91). Leaving out a safeguard for one task ("skip the tests here, merge it right away") is never kept, unless you say it as a rule for the project. Clear signs need three
 conversations (55, 80, 91) and hints need four (45, 70, 83, 91). At 90% your assistant is told. Below that it is kept as
 "still learning", and not told. Something that contradicts it lowers it, and a newer plain statement replaces it. A word with
 two possible meanings is used only when one is clearly ahead. **Wrong**, on any memory, removes it for good.

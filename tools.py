@@ -29,7 +29,7 @@ TOOLS = [
                     "your own words, keeping any \"but\", \"only\" or limit. Never paste the user's message. If it changes an "
                     "older fact, search first and give that fact's id in replaces.",
      "inputSchema": {"type": "object", "required": ["kind", "text"], "properties": {
-         "kind": {"type": "string", "enum": list(store.KINDS), "description": "state is how things are right now."},
+         "kind": {"type": "string", "enum": list(store.FACTS), "description": "state is how things are right now."},
          "text": {"type": "string", "description": "The rule itself, reworded, never the user's sentence. If they say 'keep the logs a week, but the error "
                                                 "ones forever', write 'Logs expire after 7 days; error logs never do'. "
                                                 "At most 200 characters, with no secrets, contact details or paths."},
@@ -37,7 +37,7 @@ TOOLS = [
          "topics": TOPICS,
          "folder": FOLDER}}},
     {"name": "remember_about_user",
-     "description": "Note a lasting preference the user showed in this conversation. Not for one task or a passing mood. Yaana uses it "
+     "description": "Note a lasting preference for how the user wants to be answered, in any project. Not how to do the work, not for one task or a passing mood. Yaana uses it "
                     "only after it showed in several conversations, so never ask the user to confirm it. "
                     "Say what they want, in your own words, never what kind of person they are.",
      "inputSchema": {"type": "object", "required": ["text"], "properties": {
@@ -65,7 +65,7 @@ class ToolServer:
 
     def instructions(self) -> str:
         try:
-            about = store.context_text()
+            about = store.context_text(self.folder)
         except (store.Problem, OSError) as error:
             return f"{GUIDE}\n\nWhat Yaana learned could not be read: {error}"
         whole = f"{GUIDE}\n\n{about}".strip()
@@ -81,7 +81,7 @@ class ToolServer:
 
     def call(self, name: str, given: dict) -> str:
         if name == "about_user":
-            return store.context_text() or "Yaana has not learned anything about the user yet."
+            return store.context_text(self.folder) or "Yaana has not learned anything about the user yet."
         if name == "search_project_facts":
             return store.search_facts(self.project_folder(given), given["query"])
         if name == "save_project_fact":
