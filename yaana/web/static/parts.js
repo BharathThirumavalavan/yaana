@@ -71,39 +71,50 @@ function button(label, onclick, look = 'secondary', given = {}) {
 
 function alertBlock(tone, text) { return make('div', { className: `eg-alert eg-alert--${tone}` }, make('p', { textContent: text })); }
 
-// rows are {id, title, detail, learning}
-function list(label, rows, onPick) {
-  return make('ul', { className: 'eg-list', 'aria-label': label }, ...rows.map((row) => make('li', {},
-    make('button', { type: 'button', className: 'eg-row', onclick: () => onPick(row.id) },
-      make('span', { className: 'eg-row__main' }, make('span', { className: 'eg-row__title', textContent: row.title }), make('span', { className: 'eg-row__detail', textContent: row.detail })),
-      row.learning && make('span', { className: 'eg-chip', textContent: 'Learning' })))));
+const numbered = (number) => number.toLocaleString('en');
+
+function detailOf(item) { return item.kind === 'source' ? [`${numbered(item.holds)} ${item.holds === 1 ? 'memory' : 'memories'}`, item.detail].filter(Boolean).join('. ') : item.detail; }
+
+function list(label, items, onPick) {
+  return make('ul', { className: 'eg-list', 'aria-label': label }, ...items.map((item) => make('li', {},
+    make('button', { type: 'button', className: 'eg-row', onclick: () => onPick(item) },
+      make('span', { className: 'eg-row__main' }, make('span', { className: 'eg-row__title', textContent: item.label }), make('span', { className: 'eg-row__detail', textContent: detailOf(item) })),
+      (item.kind === 'new' || item.past) && make('span', { className: 'eg-chip', textContent: item.past ? 'Replaced' : 'Learning' })))));
 }
 
-// nodes have x and y from 0 to 100, and links are pairs of ids
-function neuralMap(box, { nodes, links }, picked, onPick) {
+function searchBar(label, onSearch) {
+  const words = make('input', { className: 'eg-prompt__input', type: 'search', 'aria-label': label, placeholder: label, maxLength: 80, autocomplete: 'off' });
+  const icon = draw('svg', { width: 20, height: 20, viewBox: '0 0 20 20', 'aria-hidden': true }, draw('circle', { cx: 9, cy: 9, r: 5.5 }), draw('path', { d: 'M13.2 13.2 17 17' }));
+  return make('form', { className: 'eg-prompt', role: 'search', onsubmit: (event) => { event.preventDefault(); onSearch(words.value.trim()); } },
+    words, make('button', { type: 'submit', className: 'eg-prompt__send', 'aria-label': 'Search' }, icon));
+}
+
+// one in the middle and the others in a ring around it, so that no line crosses a name
+function neuralMap(box, middle, items, onPick) {
   const [width, height] = [box.clientWidth, box.clientHeight];
-  const at = Object.fromEntries(nodes.map((node) => [node.id, [(node.x / 100) * width, (node.y / 100) * height]]));
-  const near = new Set(links.filter((link) => link.includes(picked)).flat());
-  const curve = ([a, b], [c, d]) => `M${a} ${b}C${(a + c) / 2} ${b} ${(a + c) / 2} ${d} ${c} ${d}`;
-  const lines = links.map(([one, other]) => ({ on: one === picked || other === picked, d: other === picked ? curve(at[other], at[one]) : curve(at[one], at[other]) }))
-    .sort((one, other) => one.on - other.on);
-  const gaze = (id) => {
-    if (!at[picked] || id === picked) return [0, 0];
-    const [x, y] = [at[picked][0] - at[id][0], at[picked][1] - at[id][1]];
-    return [x / Math.hypot(x, y), y / Math.hypot(x, y)];
-  };
-  box.replaceChildren(draw('svg', { width, height, 'aria-hidden': true }, ...lines.flatMap(({ on, d }) => [
-    draw('path', { class: on ? 'eg-map__link on' : 'eg-map__link', d }), on && draw('path', { class: 'eg-map__pulse', d, pathLength: 100 })]).filter(Boolean)),
-  ...nodes.map((node) => {
-    const size = node.size + 26;
-    const learning = node.kind === 'new' ? ', still learning' : '';
-    const element = make('button', {
-      type: 'button', className: `eg-node eg-node--${node.kind}${node.id === picked ? ' is-selected' : ''}`, 'data-key': `node:${node.id}`, 'aria-pressed': node.id === picked,
-      'aria-label': `${node.label}${learning}, ${node.connections} ${node.connections === 1 ? 'connection' : 'connections'}`, onclick: () => onPick(node.id),
-    }, make('i', {}, eye(Math.round(size * 0.62), !at[picked] || node.id === picked || near.has(node.id), gaze(node.id))), make('span', { textContent: node.label }));
-    element.style.left = `${node.x}%`;
-    element.style.top = `${node.y}%`;
+  const centre = [width / 2, height * 0.46];
+  const [wide, high] = [width / 2 - 74, height * 0.46 - 44];
+  const spots = items.map((item, place) => {
+    const turn = (place / items.length) * 2 * Math.PI - Math.PI / 2;
+    return { item, x: centre[0] + Math.cos(turn) * wide, y: centre[1] + Math.sin(turn) * high };
+  });
+  const curve = ({ x, y }) => `M${centre[0]} ${centre[1]}C${(centre[0] + x) / 2} ${centre[1]} ${(centre[0] + x) / 2} ${y} ${x} ${y}`;
+  const node = (item, x, y, look, given) => {
+    const size = item.size + 26;
+    const element = make('button', { type: 'button', className: `eg-node eg-node--${item.kind}`, ...given },
+      make('i', {}, eye(Math.round(size * 0.62), !item.past, look)), make('span', { textContent: item.label }), item.kind === 'source' && make('small', { textContent: numbered(item.holds) }));
+    element.style.left = `${x}px`;
+    element.style.top = `${y}px`;
     element.style.setProperty('--d', `${size}px`);
     return element;
+  };
+  const chosen = node(middle, ...centre, [0, 0], { disabled: true });
+  chosen.classList.add('is-selected');
+  box.replaceChildren(draw('svg', { width, height, 'aria-hidden': true }, ...spots.flatMap((spot) => [
+    draw('path', { class: 'eg-map__link on', d: curve(spot) }), draw('path', { class: 'eg-map__pulse', d: curve(spot), pathLength: 100 })])),
+  chosen, ...spots.map(({ item, x, y }) => {
+    const far = Math.hypot(centre[0] - x, centre[1] - y);
+    const state = item.past ? ', replaced' : item.kind === 'new' ? ', still learning' : '';
+    return node(item, x, y, [(centre[0] - x) / far, (centre[1] - y) / far], { 'aria-label': `${item.label}${state}. ${detailOf(item)}`, onclick: () => onPick(item) });
   }));
 }

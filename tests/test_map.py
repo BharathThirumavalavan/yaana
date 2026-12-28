@@ -46,67 +46,105 @@ class Topics(WithHome):
 
 
 class Map(WithHome):
-    def draw(self, picked=None, narrow=False):
-        return memory_map.draw(store.memories(), store.project_names(), picked, narrow)
+    def look(self, *path, page=0, narrow=False):
+        return memory_map.look(store.memories(), store.project_names(), list(path), page, narrow)
 
     def save(self, text, *topics, replaces=""):
         store.save_fact("session", str(self.project), "decision", text, replaces, list(topics))
         return self.facts()[-1]["id"]
 
-    def test_links_are_what_is_stored(self):
+    # the names of the memories, and never more than fit
+    def walk(self, *path, narrow=False):
+        found, page, seen = set(), 0, {"more": True}
+        while seen["more"]:
+            seen = self.look(*path, page=page, narrow=narrow)
+            self.assertLessEqual(len(seen["items"]), 6 if narrow else 12)
+            for item in seen["items"]:
+                found |= self.walk(*item["path"], narrow=narrow) if item["kind"] == "source" else {item["id"]}
+            page += 1
+        return found
+
+    def test_every_memory_can_be_reached(self):
+        for number in range(60):
+            self.save(f"Rule number {number}", *([f"topic {number % 14}"] if number % 5 else [f"alone {number}"]))
+        self.see("a", "Prefers tea", "said")
+        self.see("a", "Prefers coffee")
+        self.word("a", "put aside")
+        everything = {row["id"] for row in store.memories()}
+        self.assertEqual(len(everything), 63)
+        for narrow in (False, True):
+            self.assertEqual(self.walk(narrow=narrow), everything)
+
+    def test_what_is_used_comes_first_and_groups_the_biggest_first(self):
+        self.see("a", "Prefers coffee", day=9)
+        self.see("a", "Prefers tea", "said", day=2)
+        self.see("a", "Prefers short answers", "said", day=3)
+        self.assertEqual([item["label"] for item in self.look("you")["items"]], ["Prefers short answers", "Prefers tea", "Prefers coffee"])
+        for number in range(13):
+            self.save(f"Rule number {number}", "small" if number < 2 else "big" if number < 12 else "alone")
+        project = "project:" + self.facts()[0]["project"]
+        self.assertEqual([(item["label"], item["holds"]) for item in self.look()["items"]], [("About you", 3), ("project", 13)])
+        self.assertEqual([(item["label"], item["holds"]) for item in self.look(project)["items"]], [("big", 10), ("small", 2), ("Other", 1)])
+
+    def test_connections_are_what_is_stored(self):
         old = self.save("Exports are pictures", "exports")
         new = self.save("Exports are PDF files", "export", replaces=old)
         alone = self.save("The menu is shelved", "menus")
         self.word("a", "put aside")
         word, project = self.row("put aside")["id"], "project:" + self.facts()[0]["project"]
-        found = {row["id"]: row["detail"] for row in self.draw(old)["connections"]}
-        self.assertEqual(found, {new: "Newer, replaced this one", "topic:export": "Shared topic", project: "Its project"})
-        self.assertEqual({row["id"]: row["detail"] for row in self.draw(alone)["connections"]}, {word: "Your word, used here", project: "Its project"})
-        self.assertEqual([row["id"] for row in self.draw(word)["connections"]], [alone])
-        self.assertEqual({row["id"] for row in self.draw("topic:export")["connections"]}, {old, new})
-        self.assertIsNone(self.draw("gone")["picked"])
-        store.answer([word], "wrong")
-        self.assertIsNone(self.draw(word)["picked"])
 
-    def test_a_habit_and_a_fact_meet_at_their_topic(self):
-        self.see("a", "Wants tests with every change", "said", topics=["testing"])
-        fact = self.save("Every change ships with a test", "testing")
-        self.assertEqual({row["id"] for row in self.draw("topic:test")["connections"]}, {fact, self.row("Wants tests with every change")["id"]})
-
-    def test_it_stays_small_and_starts_with_what_is_used(self):
-        for number in range(60):
-            self.save(f"Rule number {number}", f"topic {number % 9}")
-        self.see("a", "Prefers tea", "said", date=store.now())
-        self.see("a", "Prefers coffee", "hinted", date=store.now())
-        newest = self.row("Prefers tea")["id"]
-        for narrow, most in ((False, 25), (True, 12)):
-            for picked in (None, "project:" + self.facts()[0]["project"], self.facts()[0]["id"]):
-                drawn = self.draw(picked, narrow)
-                names = [node["id"] for node in drawn["nodes"]]
-                self.assertLessEqual(len(names), most)
-                self.assertEqual(len({(node["x"], node["y"]) for node in drawn["nodes"]}), len(names))
-                self.assertTrue(all(one in names and other in names for one, other in drawn["links"]))
-                self.assertIn(picked or newest, names)
-                self.assertNotIn(self.row("Prefers coffee")["id"], names)
-
-    def test_places_stay_put(self):
-        for number in range(8):
+        def connected(name):
+            return {item["id"]: item["detail"] for item in self.look(project, name)["items"]}
+        self.assertEqual(connected(old), {new: "Newer, replaced this one", project: "Its project"})
+        self.assertEqual(connected(new), {old: "Older, replaced by this one", project: "Its project"})
+        self.assertEqual(connected(alone), {word: "Your word, used here", project: "Its project"})
+        self.assertEqual(connected(word), {alone: "Uses this word", "words": "Where it belongs"})
+        for number in range(12):
             self.save(f"Rule number {number}", "rules")
+        self.assertEqual(connected(old)["topic:export"], "Its topic")
+        paths = {item["id"]: item["path"] for item in self.look(project, "topic:export", old)["items"]}
+        self.assertEqual(paths, {project: [project], "topic:export": [project, "topic:export"], new: [project, "topic:export", new]})
 
-        def places():
-            return {node["id"]: (node["x"], node["y"]) for node in self.draw()["nodes"]}
-        before = places()
-        self.assertEqual(places(), before)
-        self.save("A newcomer", "rules")
-        self.assertEqual({name: place for name, place in places().items() if name in before}, before)
-        (store.home() / "map.json").write_text("not json", encoding="utf-8")
-        self.assertEqual(len(places()), len(before) + 1)
-        store.erase_everything()
-        self.assertFalse((store.home() / "map.json").exists())
+    def test_one_memory_leads_to_the_next_and_back_to_its_page(self):
+        for number in range(20):
+            self.save(f"Rule number {number}")
+        project = "project:" + self.facts()[0]["project"]
+        order = [item["id"] for page in (0, 1) for item in self.look(project, page=page)["items"]]
+        seen = self.look(project, order[12])
+        self.assertEqual(seen["beside"], {"place": 13, "of": 20, "before": [project, order[11]], "after": [project, order[13]]})
+        self.assertEqual([step["page"] for step in seen["steps"][:2]], [0, 1])
+        self.assertIsNone(self.look(project, order[0])["beside"]["before"])
+        self.assertIsNone(self.look(project, order[19])["beside"]["after"])
+
+    def test_search_finds_words_topics_and_projects(self):
+        first = self.save("Ship in March", "planning")
+        self.see("a", "Prefers TEA", "said")
+        tea = self.row("Prefers TEA")["id"]
+        for words, found in (("march ship", {first}), ("plan", {first}), ("project", {first}), ("tea", {tea}), ("tea march", set()), (" ", set())):
+            with self.subTest(words):
+                self.assertEqual({item["id"] for item in self.look("search:" + words)["items"]}, found)
+        self.assertEqual(self.look("search:tea", tea)["steps"][1]["label"], "“tea”")
+
+    def test_a_path_that_is_gone_ends_where_it_still_exists(self):
+        self.see("a", "Prefers tea", "said")
+        name = self.row("Prefers tea")["id"]
+        store.answer([name], "right")
+        self.assertEqual(self.look("you", name, "more")["here"]["id"], name)
+        self.assertEqual(self.look("you", "gone")["here"]["id"], "you")
+        self.assertIsNone(self.look("project:gone", name)["here"])
+        self.assertEqual((self.look("you", page=99)["page"], self.look("you", page=-1)["page"]), (0, 0))
+        store.answer([name], "wrong")
+        self.assertIsNone(self.look("you", name)["here"])
 
     def test_nothing_is_made_for_an_empty_yaana(self):
-        self.assertEqual(self.draw()["nodes"], [])
+        self.assertEqual((self.look()["items"], self.look()["all"]), ([], 0))
         self.assertFalse(store.home().exists())
+
+    def test_erasing_takes_an_older_map_away(self):
+        self.save("Ship in March")
+        (store.home() / "map.json").write_text("{}", encoding="utf-8")
+        store.erase_everything()
+        self.assertFalse((store.home() / "map.json").exists())
 
 
 if __name__ == "__main__":

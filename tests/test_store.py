@@ -37,7 +37,7 @@ class Confidence(WithHome):
                 self.see(f"chat {number}", f"Prefers {basis} things", basis, number)
                 with self.subTest(basis=basis, number=number):
                     self.assertEqual(self.sure(f"Prefers {basis} things"), (sure, sure >= 90))
-                    self.assertEqual(f"{basis} things" in store.context_text(), sure >= 90)
+                    self.assertEqual(f"{basis} things" in self.told(), sure >= 90)
         self.assertEqual(self.row("Prefers hinted things")["chats"], 4)
 
     def test_one_conversation_counts_once(self):
@@ -53,7 +53,7 @@ class Confidence(WithHome):
             self.see(f"chat {number}", "Prefers tea", "shown", number)
         self.see("later", "Prefers coffee", "hinted", 9, against=self.row("Prefers tea")["id"])
         self.assertEqual((self.sure("Prefers tea")[1], self.sure("Prefers coffee")), (False, (45, False)))
-        self.assertEqual(store.context_text(), "")
+        self.assertEqual(self.told(), "")
 
     def test_a_newer_plain_statement_replaces(self):
         self.see("a", "Prefers tea", "said", 1)
@@ -81,7 +81,7 @@ class Confidence(WithHome):
         store.answer([name], "wrong")
         for number in range(9):
             self.assertEqual(self.see(f"chat {number}", "The user prefers tea", "said", when="at work"), "known")
-        self.assertEqual((len(store.memories()), self.sure("Prefers tea"), store.context_text()), (1, (0, False), ""))
+        self.assertEqual((len(store.memories()), self.sure("Prefers tea"), self.told()), (1, (0, False), ""))
         store.answer([name], None)
         self.assertEqual(self.sure("Prefers tea"), (45, False))
         for names, given in ((["gone"], "right"), ([name], "maybe")):
@@ -139,9 +139,9 @@ class Confidence(WithHome):
 class Words(WithHome):
     def test_four_hints_make_a_word(self):
         for number in range(1, 5):
-            self.assertEqual("shelved" in store.context_text(), False)
+            self.assertEqual("shelved" in self.told(), False)
             self.word(f"chat {number}", "put aside for later, do not work on it", day=number)
-        self.assertTrue(store.context_text().endswith('Words they use:\n- "shelved": put aside for later, do not work on it.'))
+        self.assertTrue(self.told().endswith('Words they use in this project:\n- "shelved": put aside for later, do not work on it.'))
         self.assertEqual(self.word("chat 5", "put aside for later, do not work on it", word="Shelve"), "stronger")
 
     def test_rivals_need_a_clear_lead(self):
@@ -150,18 +150,18 @@ class Words(WithHome):
             self.word(f"other {number}", "thrown away for good", day=number)
         self.assertEqual((self.sure("put aside for later"), self.sure("thrown away for good")), ((91, False), (91, False)))
         for number in (5, 6):
-            self.assertNotIn("put aside", store.context_text())
+            self.assertNotIn("put aside", self.told())
             self.word(f"chat {number}", "put aside for later", day=number)
-        self.assertIn("put aside for later", store.context_text())
+        self.assertIn("put aside for later", self.told())
         self.assertTrue(self.row("thrown away for good")["past"])
 
     def test_the_answer_settles_rivals(self):
         self.word("a", "put aside for later")
         self.word("a", "thrown away for good")
         store.answer([self.row("thrown away for good")["id"]], "right")
-        self.assertIn('"shelved": thrown away for good.', store.context_text())
+        self.assertIn('"shelved": thrown away for good.', self.told())
         store.answer([row["id"] for row in store.memories()], "wrong")
-        self.assertEqual((self.word("b", "put aside for later", "said"), store.context_text()), ("known", ""))
+        self.assertEqual((self.word("b", "put aside for later", "said"), self.told()), ("known", ""))
 
     def test_refuses(self):
         for word, meaning in (("", "x"), ("one two three four five six", "x"), ("shelved", ""), ("shelved", 1), ("shelved", "so " * 21),
@@ -173,7 +173,7 @@ class Words(WithHome):
     def test_the_thirty_most_recent_are_told(self):
         for number in range(32):
             self.see("a", "a meaning", "said", kind="word", word=f"term{number}", date=(date(2026, 1, 1) + timedelta(days=number)).isoformat())
-        told = store.context_text()
+        told = self.told()
         self.assertEqual(told.count("a meaning"), 30)
         self.assertNotIn('"term1"', told)
         self.assertIn('"term31"', told)
@@ -218,7 +218,7 @@ class LiveAssistant(WithHome):
                 for more in ({"basis": "said"}, {"chat": "x"}, {"date": "2020-01-01"}, {"same_as": "x"}, {"against": "x"}):
                     server.tool_result(name, {**given, **more})
         self.assertEqual([(row["confidence"], row["chats"]) for row in store.memories()], [(45, 1)] * 2)
-        self.assertEqual(store.context_text(), "")
+        self.assertEqual(self.told(), "")
 
     def test_ten_sessions_need_one_sign_from_the_user(self):
         def ten_sessions():
@@ -228,7 +228,7 @@ class LiveAssistant(WithHome):
                 server.tool_result("remember_word", {"word": "shelved", "meaning": "put aside for later"})
         ten_sessions()
         self.assertEqual([(row["confidence"], row["used"], row["chats"]) for row in store.memories()], [(89, False, 10)] * 2)
-        self.assertEqual(store.context_text(), "")
+        self.assertEqual(self.told(), "")
         self.see("a", "Prefers tea", "hinted")
         store.answer([self.row("put aside for later")["id"]], "right")
         self.assertEqual((self.sure("Prefers tea")[1], self.sure("put aside for later")), (True, (100, True)))
@@ -366,12 +366,12 @@ class Hidden(WithHome):
             self.assertIn(f"'{text}'", kept)
 
     def test_a_database_edited_by_hand_is_cleaned_on_the_way_out(self):
-        self.see("a", "Prefers tea", "said")
+        self.see_for_days("Prefers tea")
         store.save_fact("s", str(self.project), "goal", "Ship it")
         with closing(sqlite3.connect(store.database_file())) as db:
             db.execute("UPDATE memories SET text = replace(text, ' ', ?)", (" " + HIDDEN.replace("\ud800", "") + "\n",))
             db.commit()
-        self.assertIn("- Prefers tea.", json.loads(self.yaana("context", "--folder", ".").stdout)["text"])
+        self.assertIn("- Prefers tea.", json.loads(self.yaana("context", "--folder", str(self.project)).stdout)["text"])
         server = tools.ToolServer(str(self.project), True)
         for out in (server.instructions(), server.call("about_user", {})):
             self.assertIn("\n- Prefers tea.", out)

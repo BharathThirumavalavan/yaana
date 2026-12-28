@@ -11,7 +11,7 @@ dates, project names and how far each conversation was read. It never holds your
 
 | When | What is sent, and to whom |
 |---|---|
-| You run `yaana read`, or press **Read new conversations** | The text of every unread conversation, to Anthropic through your own Claude Code |
+| You run `yaana read`, or press **Read new conversations** | The text of every unread conversation, also those in ai_sloth, to Anthropic through your own Claude Code |
 | Background reading is on | The same, each time a Claude Code session starts |
 | Yaana is attached to an assistant | What is in use, to the company that runs that assistant |
 

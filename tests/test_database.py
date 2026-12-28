@@ -112,8 +112,8 @@ class Database(WithHome):
     def test_programs_writing_at_once_lose_nothing(self):
         code = ("import sys\nfrom yaana.memory import store\nfor n in range(15):\n"
                 "  store.save_fact(sys.argv[2], sys.argv[1], 'decision', f'Choice {sys.argv[2]} {n}')\n"
-                "  store.record_sighting(sys.argv[2], {'kind': 'preference', 'text': f'Likes choice {sys.argv[2]} {n}', 'basis': 'said'})\n"
-                "  store.record_sighting(sys.argv[2], {'kind': 'preference', 'text': 'Prefers tea', 'basis': 'hinted'})\n")
+                "  store.record_sighting(sys.argv[2], {'kind': 'want', 'text': f'Likes choice {sys.argv[2]} {n}', 'basis': 'said'})\n"
+                "  store.record_sighting(sys.argv[2], {'kind': 'want', 'text': 'Prefers tea', 'basis': 'hinted'})\n")
         running = [subprocess.Popen([sys.executable, "-c", code, str(self.project), name], cwd=YAANA.parent, stderr=subprocess.PIPE)
                    for name in ("red", "green", "blue", "grey")]
         for program in running:
@@ -143,7 +143,7 @@ class Database(WithHome):
     def test_a_newer_database_is_left_alone(self):
         self.see("a", "Prefers tea", "said")
         with closing(sqlite3.connect(store.database_file())) as db:
-            db.execute("PRAGMA user_version = 3")
+            db.execute(f"PRAGMA user_version = {schema.VERSION + 1}")
         before = store.database_file().read_bytes()
         with self.assertRaisesRegex(store.Problem, "newer Yaana"):
             self.see("b", "Prefers tea", "said")
@@ -165,7 +165,10 @@ class Upgrade(WithHome):
         store.answer([self.row("Prefers coffee")["id"]], "wrong")
         rows = store.memories()
         with closing(sqlite3.connect(store.database_file(), isolation_level=None)) as db:
-            kept = {table: db.execute(f"SELECT * FROM {table}").fetchall() for table in ("projects", "memories", "topics")}
+            # these are the kinds as they were called then
+            db.execute("UPDATE memories SET kind = 'preference' WHERE kind = 'want'")
+            kept = {table: db.execute(f"SELECT * FROM {table}").fetchall() for table in ("memories", "topics")}
+            kept["projects"] = db.execute("SELECT key, name FROM projects").fetchall()
             kept["sightings"] = db.execute("SELECT place, memory, chat, said_at, basis FROM sightings").fetchall()
         store.database_file().unlink()
         with closing(sqlite3.connect(store.database_file(), isolation_level=None)) as db:
@@ -180,7 +183,8 @@ class Upgrade(WithHome):
     def test_everything_moves_over_with_a_backup_and_only_once(self):
         rows = self.old_database()
         before = store.database_file().read_bytes()
-        self.assertEqual(store.memories(), rows)
+        # an old database does not say in which project something about the user showed, so it counts for every project
+        self.assertEqual(store.memories(), [{**row, "home": "", "scope": "global" if row["used"] else "learning"} for row in rows])
         self.assertEqual({name: (row["turns_read"], row["state"]) for name, row in journal.conversations().items()},
                          {"claude-code:x": (4, "read"), "claude-code:y": (2, "part read")})
         self.assertEqual([event["what"] for event in journal.history()[0]], ["first seen"] * 3 + ["marked wrong", "answered right"])

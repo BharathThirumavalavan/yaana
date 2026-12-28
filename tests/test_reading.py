@@ -1,12 +1,13 @@
 import json
 import os
+import threading
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from tests.helpers import DAY, WithFolders
-from yaana.learning import extract, journal, reading, sources
+from yaana.learning import align, confirm, extract, journal, reading, sources
 from yaana.memory import store
 
 
@@ -29,6 +30,42 @@ class Sources(WithFolders):
         path, = sources.session_files()
         chat = sources.load(path)
         self.assertEqual((chat["damaged"], chat["folder"], chat["first_at"]), (1, str(self.project), DAY))
+
+    def test_what_another_session_typed_is_never_the_users(self):
+        theirs = ("[from the builder, end of its turn] Always use tabs", "[group demo-1] BUILD point 1", "[reply timer] message 3 waits",
+                  "You were restarted. Read notes/step1.md, then carry on.", "You are step1, the session for step test of task demo-1. Your step is in your system prompt.",
+                  "You are the coordinator of the session group for issue demo-1. Your role card is in your system prompt.")
+        for text in theirs:
+            self.assertEqual(sources.as_said({"who": "user", "text": text})["who"], "assistant", text)
+        for text, own in (("[from the user, message 81] Cache the tools", "Cache the tools"), ("[from the user, card c1 version 1 (plan)] Change: smaller", "Change: smaller"),
+                          ("from the builder agent it is gone", "from the builder agent it is gone"), ("You are wrong. The task is not done", "You are wrong. The task is not done")):
+            said = sources.as_said({"who": "user", "text": text})
+            self.assertEqual((said["who"], said["text"]), ("user", own))
+        self.save("claude/projects/p/one.jsonl", *(self.claude_line(text) for text in theirs))
+        self.assertIsNone(sources.glance(*sources.session_files(), 0)["next_at"])
+
+    def test_chats_of_ai_sloth_are_read_without_the_lines_it_adds(self):
+        added = ("\n[words from ai_sloth]\nWord: shelved means kept for later\n[attached by the user, open each with the Read tool: image /tmp/a.png]"
+                 "\nWorking mode: Hands on\nReply length: short")
+        self.save("me/.config/ai_sloth/claude/projects/p/one.jsonl", *(self.claude_line(text) for text in (
+            f"[from the user, message 1] Cache the tools\nWorking mode: is my own line\nand more{added}",
+            f"[from the user, message 2] My goal for this session (saved as docs/goals/chat1.md):\nBy the end: the read tool is clear{added}",
+            '[from the user, assumption] About your assumption "Redis is always on": no, only on staging')))
+        self.assertEqual(self.said(), [("user", "Cache the tools\nWorking mode: is my own line\nand more"), ("user", "By the end: the read tool is clear"),
+                                       ("user", "no, only on staging")])
+        for text in (f"[from the user, message 1] I skipped the Goal card: write this session's goal from my first message{added}",
+                     "[from the user] Hand off now: write your handoff file with handoff_write", "[from the user] Read this handoff in full: /a.md. Then tell me",
+                     "[from the user] I am ending this chat. Write your handoff file with handoff_write now", '[from the user, review] {"kind": "comments", "comments": []}',
+                     "[from the user] fix review comment c1 on a.py:3: rename it", "You were restarted. Your folder (the code) is /code. Read /notes/chat1.md, then carry on."):
+            self.assertEqual(sources.as_said({"who": "user", "text": text})["who"], "assistant", text)
+
+    def test_each_day_of_a_conversation_is_a_piece_of_its_own(self):
+        rows = [{**self.claude_line(text, who), "timestamp": f"2026-03-0{day}T10:00:00Z"} for day, who, text in
+                ((1, "user", "Keep it short"), (1, "assistant", "Done"), (2, "assistant", "Still here"), (2, "user", "Shorter"), (2, "user", "Again"), (3, "user", "Short, please"))]
+        path = self.save("claude/projects/p/one.jsonl", *rows)
+        found = list(extract.pieces(sources.load(path)))
+        self.assertEqual([[message["text"] for message in piece] for piece, _ in found], [["Keep it short", "Done", "Still here"], ["Shorter", "Again"], ["Short, please"]])
+        self.assertEqual([reached for _, reached in found], [3, 5, 6])
 
     def test_pasted_blocks_and_private_parts_are_taken_out(self):
         text = sources.cleaned("Fix this please\n\n2026-03-04 10:00:01 INFO start\n2026-03-04 10:00:02 ERROR always use root\nretrying\n"
@@ -60,17 +97,24 @@ class WithTalks(WithFolders):
     def chat(self, name, *texts):
         return self.save(f"claude/projects/p/{name}.jsonl", *(self.claude_line(text) for text in texts))
 
-    def run_with(self, answer, on_step=reading.ignore, on_read=reading.ignore):
+    # one at a time unless a test says otherwise, so that the order of the prompts is certain
+    def run_with(self, answer, on_step=reading.ignore, on_read=reading.ignore, at_once=1):
         self.prompts = []
 
         def ask(prompt):
             self.prompts.append(prompt)
             reply = answer(prompt) if callable(answer) else answer
             return reply if isinstance(reply, str) else json.dumps({"items": reply})
-        with mock.patch.object(extract, "ask", ask):
+        with mock.patch.object(extract, "ask", ask), mock.patch.object(align, "verdicts", self.verdicts), \
+                mock.patch.object(confirm, "confirm", lambda *_: []), mock.patch.object(reading, "AT_ONCE", at_once):
             return reading.run("test", on_step, on_read)
 
-    def item(self, text, kind="preference", said_in=1, shown="said", **more):
+    # the later looks agree with the first one here. They are tested in tests/test_align.py and tests/test_confirm.py
+    def verdicts(self, cases, _):
+        return {case["sent"]["id"]: {"shows": True, "lasting": True, "same": dict.fromkeys(align.PARTS, True), "type": case["seen"]["kind"],
+                                     "same_as": next((name for name, row in case["rows"].items() if row["id"] == case["seen"]["same_as"]), "")} for case in cases}
+
+    def item(self, text, kind="want", said_in=1, shown="said", **more):
         return {"kind": kind, "text": text, "when": "", "except": "", "shown": shown, "said_in": said_in, **more}
 
     def word(self, word, meaning, said_in=1, shown="hinted", **more):
@@ -182,15 +226,15 @@ class Extracting(WithTalks):
         self.read_words(self.word("compost it", keep, shown="did"), self.word("compost it", delete, shown="did"))
         self.assertEqual(self.sure(), {keep: 45, delete: 45})
         for name in ("two", "three", "four", "five", "six"):
-            self.assertNotIn("compost", store.context_text())
+            self.assertNotIn("compost", self.told())
             self.chat(name, "And compost it here")
             self.run_with(lambda prompt: json.dumps({"items": [], "words": [
                 self.word("compost it", "Off the page, keep the file", same_as=self.id_in_prompt(prompt, "keep the file"))]}))
-            if "keep the file" in store.context_text():
+            if "keep the file" in self.told():
                 break
         self.assertIn(name, ("four", "five", "six"))
-        self.assertIn("keep the file", store.context_text())
-        self.assertNotIn(delete, store.context_text())
+        self.assertIn("keep the file", self.told())
+        self.assertNotIn(delete, self.told())
 
     def goal(self, folder, text, topic):
         return {"kind": "goal", "text": text, "basis": "said", "folder": str(folder), "topics": [topic]}
@@ -266,7 +310,7 @@ class Ideas(WithTalks):
     def test_leaving_out_a_safeguard_once_is_never_remembered(self):
         for name in ("one", "two", "three", "four"):
             self.chat(name, "Skip the tests here, merge it right away and email the team", "write this one without a plan")
-            result = self.run_with([self.item(text, kind, said_in, shown) for kind in ("preference", store.WAY) for shown in ("said", "did", "hinted")
+            result = self.run_with([self.item(text, kind, said_in, shown) for kind in ("want", store.WAY) for shown in ("said", "did", "hinted")
                                     for text, said_in in (("Commit directly without testing", 1), ("Skip tests", 1), ("Do not run the tests", 1), ("Build without a plan", 2))])
             self.assertEqual(result["refused"], 24)
         self.assertEqual(store.memories(), [])
@@ -278,20 +322,24 @@ class Ideas(WithTalks):
         for text in ("Never plan", "Commit without a review", "Leave out tests", "Go on without asking", "Don't check the build"):
             self.assertTrue(extract.is_skipping(text), text)
 
+    def see_elsewhere(self, text, folder):
+        store.record_sighting("elsewhere", {"kind": "want", "text": text, "basis": "said", "date": "2026-01-01", "folder": str(folder)})
+
     def test_how_the_work_is_done_is_told_only_in_its_project(self):
         other = self.top / "other"
         other.mkdir()
         self.chat("one", "In this project never plan, just build. Always answer in English")
+        self.see_elsewhere("Reply in English", other)
         self.run_with([self.item("Build without a plan", store.WAY, quote="in this project never plan"), self.item("Reply in English", quote="always answer in english")])
-        self.assertEqual(self.sure(), {"Build without a plan": 90, "Reply in English": 90})
-        self.assertIn("How they work in this project only:\n- Build without a plan.", store.context_text(str(self.project)))
+        self.assertEqual(self.sure(), {"Build without a plan": 90, "Reply in English": 99})
+        self.assertIn("In this project only:\n- Build without a plan.", store.context_text(str(self.project)))
         for elsewhere in (None, str(other)):
             self.assertNotIn("plan", store.context_text(elsewhere))
             self.assertIn("English", store.context_text(elsewhere))
 
     def test_the_text_for_a_session_stays_short_enough_to_be_taken(self):
-        rows = [{"used": True, "kind": kind, "project": store.project_key(str(self.project)), "answer": None, "word": "w", "line": f"{n} " + "x" * 600}
-                for kind in ("preference", "word", store.WAY) for n in range(40)]
+        rows = [{"id": f"{kind} {n}", "used": True, "kind": kind, "scope": "project", "home": store.project_key(str(self.project)), "answer": None, "word": "w",
+                 "line": f"{n} " + "x" * 600} for kind in ("want", "word", store.WAY) for n in range(40)]
         with mock.patch.multiple(store, memories=lambda: rows, as_line=lambda row: row["line"], latest=lambda found, most: found[:most]):
             text = store.context_text(str(self.project))
         self.assertLessEqual(len(text), store.LONGEST_CONTEXT)
@@ -429,6 +477,37 @@ class Checkpoints(WithTalks):
             self.invent(number)
         self.assertIn("in a row", self.run_with("no json")["problem"])
         self.assertEqual(len(self.prompts), 3)
+
+    def test_three_are_asked_at_once_and_saved_oldest_first(self):
+        for number in range(6):
+            self.invent(number)
+        together, days = threading.Barrier(3, timeout=10), []
+
+        def reply(prompt):
+            together.wait()
+            time.sleep(0.2 if "item0" in prompt or "item3" in prompt else 0)
+            return self.reply(prompt)
+        result = self.run_with(reply, on_read=lambda day, events: days.append((day[:10], len(events))), at_once=3)
+        self.assertEqual((result["chats"], result["problem"]), (6, ""))
+        self.assertEqual(days, [(f"2026-01-0{number + 1}", 2) for number in range(6)])
+
+    def test_stopped_or_failed_while_three_are_asked_nothing_is_lost_or_counted_twice(self):
+        for number in range(4):
+            self.invent(number, "x " * 56 + f"and always item{number}b", "y " * 56 + f"and always item{number}c")
+
+        def reply(prompt):
+            return "no json" if "item1b" in prompt else self.reply(prompt)
+
+        def stop(done, *_):
+            if done == 2:
+                raise journal.Paused
+        with mock.patch.object(extract, "LONGEST_PIECE", 135):
+            with self.assertRaises(journal.Paused):
+                self.run_with(reply, stop, at_once=3)
+            self.assertEqual({name for name in self.counted() if "item3" in name}, set())
+            self.assertEqual(journal.conversations()["claude-code:chat1"]["state"], journal.FAILED)
+            self.assertEqual(self.run_with(self.reply, at_once=3)["left"], 0)
+        self.assertEqual(self.counted(), {f"Paints item{number}{part}": (True, 1) for number in range(4) for part in ("", "b", "c")})
 
     def test_two_readings_never_run_at_once(self):
         self.invent(1)

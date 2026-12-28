@@ -26,7 +26,7 @@ class Commands(WithHome):
         self.assertIn(f"\n!`{line}`\n", written)
         self.assertIn(f"Bash({line})", written)
         self.assertEqual(self.yaana("setup").returncode, 0)
-        self.see("a", "Prefers tea", "said")
+        self.see_for_days("Prefers tea")
         self.assertIn("1 in use, 0 still learning", self.yaana("status").stdout)
         self.assertEqual(self.yaana("setup", "--undo").returncode, 0)
         self.assertEqual((app.exists(), command_file.path().exists(), len(store.memories())), (False, False, 1))

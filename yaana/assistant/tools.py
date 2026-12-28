@@ -25,7 +25,8 @@ TOOLS = [
          "query": {"type": "string", "description": "A few key words. Empty lists the newest facts."},
          "folder": FOLDER}}},
     {"name": "save_project_fact",
-     "description": "Save a fact when the user states a goal, limit or decision for this project. Write one short sentence in "
+     "description": "Save it when the user states a goal, limit or decision for this project. A search finds it once the user's "
+                    "own messages showed it on several days. Write one short sentence in "
                     "your own words, keeping any \"but\", \"only\" or limit. Never paste the user's message. If it changes an "
                     "older fact, search first and give that fact's id in replaces.",
      "inputSchema": {"type": "object", "required": ["kind", "text"], "properties": {
@@ -38,10 +39,12 @@ TOOLS = [
          "folder": FOLDER}}},
     {"name": "remember_about_user",
      "description": "Note a lasting preference for how the user wants to be answered, in any project. Not how to do the work, not for one task or a passing mood. Yaana uses it "
-                    "only after it showed in several conversations, so never ask the user to confirm it. "
+                    "only after it showed on several days, so never ask the user to confirm it. "
                     "Say what they want, in your own words, never what kind of person they are.",
      "inputSchema": {"type": "object", "required": ["text"], "properties": {
          "text": {"type": "string", "description": "One short sentence, such as \"Prefers short answers\"."},
+         "kind": {"type": "string", "enum": list(store.ABOUT), "description": "want: what they ask for. debug: how they find a fault. "
+                                                                              "view: how they want things shown. understanding: how to explain things to them."},
          "when": {"type": "string", "description": "When it holds, if not always."},
          "except": {"type": "string", "description": "When it does not hold."},
          "topics": TOPICS}}},
@@ -87,10 +90,12 @@ class ToolServer:
         if name == "save_project_fact":
             return store.save_fact(self.session, self.project_folder(given), given["kind"], given["text"], given.get("replaces", ""), given.get("topics"))
         if name == "remember_word":
-            store.hint(self.session, {**given, "kind": "word", "text": given["meaning"]})
+            store.hint(self.session, self.folder, {**given, "kind": "word", "text": given["meaning"]})
+        elif given.get("kind", store.ABOUT[0]) not in store.ABOUT:
+            raise store.Problem(f"The kind must be one of {', '.join(store.ABOUT)}.")
         else:
-            store.hint(self.session, {**given, "kind": "preference"})
-        return "Noted as a hint. Yaana uses it once enough conversations show the same."
+            store.hint(self.session, self.folder, {"kind": store.ABOUT[0], **given})
+        return "Noted as a hint. Yaana uses it once the user showed the same on enough days."
 
     def answer(self, method: str, params: dict) -> dict | None:
         if method == "initialize":

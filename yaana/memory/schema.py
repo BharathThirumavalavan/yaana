@@ -2,7 +2,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-VERSION = 2
+VERSION = 3
 # memories in one "rivals" group cannot all be true: meanings of one word, or a statement and what replaced it
 FIRST_TABLES = """
 CREATE TABLE projects (key TEXT PRIMARY KEY, name TEXT NOT NULL);
@@ -28,6 +28,17 @@ INSERT INTO conversations (chat, turns_read, size, state)
     SELECT chat, read, size, CASE WHEN size < 0 THEN 'part read' ELSE 'read' END FROM first_conversations;
 DROP TABLE first_conversations
 """
+# "days" is what makes a fact: each day a memory showed, and in which project. "part_of" joins a project to another one
+FACT_TABLES = """
+ALTER TABLE projects ADD COLUMN part_of TEXT REFERENCES projects;
+CREATE TABLE days (memory TEXT NOT NULL REFERENCES memories (id) ON DELETE CASCADE, project TEXT NOT NULL, day TEXT NOT NULL,
+    UNIQUE (memory, project, day));
+INSERT OR IGNORE INTO days SELECT sightings.memory, coalesce(memories.project, conversations.project, ''), substr(said_at, 1, 10)
+    FROM sightings JOIN memories ON memories.id = sightings.memory LEFT JOIN conversations ON conversations.chat = sightings.chat
+    WHERE sightings.chat NOT LIKE 'live:%';
+UPDATE memories SET kind = 'want' WHERE kind = 'preference';
+UPDATE memories SET kind = 'action' WHERE kind = 'way of working'
+"""
 KNOWN_HISTORY = """
 INSERT INTO events (memory, at, what) SELECT memory, min(said_at), 'first seen' FROM sightings GROUP BY memory ORDER BY min(said_at);
 INSERT INTO events (memory, at, what)
@@ -44,6 +55,7 @@ def run_all(db: sqlite3.Connection, script: str) -> None:
 def make_tables(db: sqlite3.Connection) -> None:
     run_all(db, FIRST_TABLES)
     run_all(db, HISTORY_TABLES)
+    run_all(db, FACT_TABLES)
 
 
 def version_of(path: Path) -> int | None:
@@ -54,18 +66,25 @@ def version_of(path: Path) -> int | None:
         return None
 
 
-def backup_of(path: Path) -> Path:
-    return path.with_name("yaana-before-version-2.db")
+def backup_of(path: Path, version: int = VERSION) -> Path:
+    return path.with_name(f"yaana-before-version-{version}.db")
+
+
+def is_older(path: Path) -> bool:
+    return version_of(path) in range(1, VERSION)
 
 
 def upgrade(path: Path) -> None:
-    if version_of(path) != 1:
+    if not is_older(path):
         return
+    version = version_of(path)
     with closing(sqlite3.connect(path, isolation_level=None, timeout=30)) as db:
         with closing(sqlite3.connect(backup_of(path))) as copy:
             db.backup(copy)
         db.execute("BEGIN IMMEDIATE")
-        run_all(db, HISTORY_TABLES)
-        run_all(db, KNOWN_HISTORY)
+        if version == 1:
+            run_all(db, HISTORY_TABLES)
+            run_all(db, KNOWN_HISTORY)
+        run_all(db, FACT_TABLES)
         db.execute(f"PRAGMA user_version = {VERSION}")
         db.execute("COMMIT")

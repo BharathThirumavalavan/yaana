@@ -93,6 +93,10 @@ button.eg-chip:hover{border-radius:var(--radius-sm) 0 0 var(--radius-sm)}
 .is-due p{background:var(--spark)}
 .eg-watcher{display:inline-block;flex:none}.eg-watcher svg{display:block;width:100%;height:100%}.eg-watcher .body{fill:var(--primary)}.eg-watcher.is-thinking .body{fill:var(--axon)}
 .eg-watcher .fold,.eg-watcher .lid{fill:none;stroke:var(--on-color);stroke-width:4;stroke-linecap:round;stroke-linejoin:round}
+.eg-prompt{display:flex;height:56px;border-radius:0 28px 28px 0;background:var(--ink);color:var(--on-color);overflow:hidden}
+.eg-prompt__input{flex:1;min-width:0;padding:0 var(--space-4);border:0;background:none;color:inherit;color-scheme:light;font:500 17px/24px var(--font-text)}.eg-prompt__input::placeholder{color:var(--on-color-muted);opacity:1}
+.eg-prompt__send{flex:none;display:grid;place-items:center;width:60px;padding:0;border:0;background:var(--primary);color:var(--on-color);cursor:pointer}.eg-prompt__send svg{fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
+.eg-prompt :focus-visible{outline:3px solid var(--on-color);outline-offset:-6px}
 .eg-map{position:relative;overflow:hidden;border-radius:0 var(--radius-lg) 0 0;background:var(--surface);color:var(--ink)}
 .eg-map>svg{position:absolute;inset:0}.eg-map__link{fill:none;stroke:var(--surface-raised);stroke-width:12}.eg-map__link.on{stroke:var(--primary)}
 .eg-map__pulse{fill:none;stroke:var(--ink);stroke-width:12;stroke-dasharray:6 200;stroke-dashoffset:7;animation:eg-fire 2.4s cubic-bezier(.5,0,.6,1) infinite}

@@ -32,12 +32,16 @@ def attach_command() -> str:
 
 def state() -> dict:
     parts, problems = {"memories": [], "projects": {}, "told": ""}, []
+    told_in = {}
     for name, read in (("memories", store.memories), ("projects", store.project_names), ("told", store.context_text)):
         try:
             parts[name] = read()
         except store.Problem as problem:
             problems.append(str(problem))
-    return {**parts, "problems": list(dict.fromkeys(problems)), "home": str(store.home()), "attach": attach_command()}
+    for key in parts["projects"]:
+        lines = store.told_in(parts["memories"], key)
+        told_in |= {key: "\n".join(lines)} if lines else {}
+    return {**parts, "told_in": told_in, "days_needed": store.DAYS_FOR_A_FACT, "problems": list(dict.fromkeys(problems)), "home": str(store.home()), "attach": attach_command()}
 
 
 def what_can_be_read() -> dict:
@@ -154,7 +158,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def map(self, given: dict) -> dict:
         now = state()
-        return memory_map.draw(now["memories"], now["projects"], given["picked"], given["narrow"] is True)
+        return memory_map.look(now["memories"], now["projects"], given["path"], given["page"], given["narrow"] is True)
 
     def answer(self, given: dict) -> dict:
         store.answer(given["ids"], given["answer"])

@@ -88,7 +88,7 @@ class Background(WithFolders):
         def answer(_):
             background.turn_off()
             return '{"items": [], "words": []}'
-        with mock.patch("yaana.learning.extract.ask", side_effect=answer) as asked:
+        with mock.patch("yaana.learning.extract.ask", side_effect=answer) as asked, mock.patch("yaana.learning.reading.AT_ONCE", 1):
             self.yaana("read", "--quietly")
         self.assertEqual(asked.call_count, 1)
         self.assertEqual(len(journal.to_read(journal.look())), 1)

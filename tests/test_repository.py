@@ -25,6 +25,19 @@ class Repositories(WithHome):
         self.assertEqual(len(keys), 1)
         self.assertNotIn("hidden", str(keys))
 
+    def test_a_folder_of_worktrees_belongs_to_the_folder_of_their_repositories(self):
+        for name in ("all/one", "all/two"):
+            self.git("init", "-q", name)
+            self.git("-C", name, "commit", "-q", "--allow-empty", "-m", "x")
+            self.git("-C", name, "worktree", "add", "-q", f"../../task/{name.split('/')[1]}")
+        self.git("init", "-q", "loose/three")
+        self.git("-C", "all/one", "worktree", "add", "-q", "../../loose/four")
+        (self.top / "plain").mkdir()
+        self.assertEqual(project_of(str(self.top / "task")), project_of(str(self.top / "all")))
+        self.assertEqual(project_of(str(self.top / "task"))[1], "all")
+        self.assertEqual(project_of(str(self.top / "loose"))[1], "loose")
+        self.assertEqual(project_of(str(self.top / "plain"))[1], "plain")
+
     def test_logins_and_ports_are_dropped(self):
         for address in ("https://ann:pw@example.com/team/thing.git", "ssh://git@example.com:2222/team/thing", "git@example.com:team/thing.git",
                         "https://example.com/team/thing/?token=x"):

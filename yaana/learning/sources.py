@@ -18,6 +18,15 @@ CLOSING_TAG = re.compile(r"</([A-Za-z][\w-]*(?:\s[^<>]*)?)>")
 UNBROKEN = re.compile(r"[!-~]{200,}")
 COMMAND_WORDS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 FENCED = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1[ \t]*$|\Z)", re.S | re.M)
+# programs that run several sessions type into them. They mark what the user wrote; the rest comes from a program or another session
+MARKED_AS_THE_USERS = re.compile(r"\s*\[from the user\b[^\]]*\]\s*")
+FROM_A_PROGRAM = re.compile(r"\s*(?:\[(?:from|group|reply timer)\b[^\]]*\]|You were restarted\. (?:Read|Your folder) "
+                            r"|You are [\w-]+(?: \w+)?,? (?:the|a|of the) [^\n.]{0,80}\b(?:task|issue) [\w-]+\. Your )")
+# what ai_sloth puts around the user's words, and the messages it writes itself when the user presses a button
+ADDED_BY_AI_SLOTH = re.compile(r"\A(?:(?:I changed this session's goal|My goal for this session) \(saved as [^\n]*\):\n|About your assumption \"[^\n]*?\": )"
+                               r"|(?:\n(?:Working mode: |Reply length: |\[words from ai_sloth\]|Word: |\[attached by the user, open each )[^\n]*)+\s*\Z")
+WRITTEN_BY_AI_SLOTH = re.compile(r"I skipped the Goal card: |Hand off now: write your handoff file |Read this handoff in full: "
+                                 r"|I am ending this chat\. Write your handoff file |fix review comment |\{\"kind\": \"comments\"")
 KEY_BLOCK = re.compile(r"-----BEGIN [A-Z ]*KEY.*?(?:-----END [A-Z ]*KEY-----|\Z)", re.S)
 PASTED_LINE = re.compile(
     r"\s*(?:>|\||[│├└┌╭╰]|[$#%] \w|PS [A-Z]:|[\w.-]+@[\w.-]+[:~ ].*[$#]"
@@ -81,6 +90,15 @@ def cleaned(text: str) -> str:
     return private_parts_removed(pasted_lines_removed(text)).strip()
 
 
+# what another session typed is kept as the assistant's, so that it explains the user's answer but never counts as their wish
+def as_said(turn: dict) -> dict:
+    own = MARKED_AS_THE_USERS.sub("", turn["text"], count=1) if turn["who"] == "user" else turn["text"]
+    is_marked = own != turn["text"]
+    is_the_users = turn["who"] == "user" and not (WRITTEN_BY_AI_SLOTH if is_marked else FROM_A_PROGRAM).match(own)
+    own = ADDED_BY_AI_SLOTH.sub("", own) if is_marked else own
+    return {**turn, "who": "user" if is_the_users else "assistant", "text": cleaned(own if is_the_users else own[:ASSISTANT_LETTERS])}
+
+
 def moment_of(value: object, otherwise: str) -> str:
     try:
         return datetime.fromisoformat(value).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -109,7 +127,7 @@ class Chat:
 
     # shortcut: turns are counted, so a chat edited to the same length counts as read; keep message ids if that matters
     def after(self, start: int) -> dict:
-        new = [{**turn, "text": cleaned(turn["text"]), "place": place} for place, turn in enumerate(self.turns[start:], start + 1)]
+        new = [{**as_said(turn), "place": place} for place, turn in enumerate(self.turns[start:], start + 1)]
         return {**self.outline(), "chat": self.id, "folder": self.folder, "turns": [turn for turn in new if turn["text"]],
                 "position": len(self.turns), "damaged": self.damaged}
 
@@ -162,13 +180,14 @@ def read_claude(file: BinaryIO, chat: Chat) -> None:
             chat.add("user", words_in(waiting.get("prompt")), when)
 
 
-def sessions_folder() -> Path:
-    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+# ai_sloth runs Claude Code with a folder of its own
+def sessions_folders() -> set[Path]:
+    return {Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects", Path.home() / ".config/ai_sloth/claude/projects"}
 
 
 # sub-agent chats lie one folder deeper, so they are never listed
 def session_files() -> list[Path]:
-    return list(sessions_folder().glob("*/*.jsonl"))
+    return [path for folder in sorted(sessions_folders()) for path in folder.glob("*/*.jsonl")]
 
 
 def id_of(path: Path) -> str:
@@ -191,7 +210,8 @@ def load(path: Path, start: int = 0) -> dict:
 # cleaning is slow, so this stops at the first unread message of the user that has words left. "next_at" is its date, or None
 def glance(path: Path, start: int) -> dict:
     chat = opened(path)
-    return {**chat.outline(), "next_at": next((turn["when"] for turn in chat.turns[start:] if turn["who"] == "user" and cleaned(turn["text"])), None)}
+    return {**chat.outline(), "next_at": next((said["when"] for turn in chat.turns[start:] if turn["who"] == "user"
+                                               for said in [as_said(turn)] if said["who"] == "user" and said["text"]), None)}
 
 
 def next_moment(chat: dict, reached: int) -> str | None:

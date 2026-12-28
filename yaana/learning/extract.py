@@ -7,6 +7,8 @@ import tempfile
 from collections import Counter
 from collections.abc import Iterator
 
+from yaana.learning import align
+from yaana.learning.align import BadReply
 from yaana.memory import store
 from yaana.memory.store import Problem
 from yaana.memory.wording import SMALL_WORDS
@@ -18,8 +20,8 @@ ASSISTANT_LETTERS = 400
 LONGEST_PHRASE = 4
 SHORTEST_QUOTE = 3
 CLAUDE = "claude"
-KINDS = ("preference", *store.KINDS)
-FACT = ("fact",)
+KINDS = (*store.ABOUT, *store.KINDS)
+FACT, ABOUT_THE_USER = ("fact",), ("about",)
 BASES = {"said": "said", "did": "shown", "hinted": "hinted"}
 PARTS = ("kind", "text", "when", "except")
 WORDS_OF_ANY_WISH = SMALL_WORDS | set("prefer want like use give keep make need please".split())
@@ -40,15 +42,21 @@ You collect evidence about this user over many conversations. Code decides later
 never leave a likely thing out for being uncertain: say how it was shown instead.
 
 List lasting things the user said in the user's own messages, or showed by what the user asked for and how the user reacted.
-The assistant's messages only help you understand them.
+The assistant's messages are only for reference: they show what a wish was about. Use them to tell a lasting wish from a one-off
+that fits only the task at hand, and leave the one-off out.
 
 Kinds:
-- preference: how the user wants to be answered and understood, in any project: explanations, layout, language, questions and how
-  the user decides. This includes what the user avoids or does not want, and what settled a misunderstanding: when the
+The first four are about the user in any project, so never name the project or what is being built in them:
+- want: what the user asks an assistant for or wants to be told: the cause, risks, open items, an opinion, text to paste
+- debug: how the user goes about finding what is wrong: what to look at first, what to try, what counts as proof
+- view: the form the user wants things in: tables, diagrams, before and after, length, plain words, screenshots
+- understanding: how to explain so that this user follows: where to start, examples, what to spell out
+  These include what the user avoids or does not want, and what settled a misunderstanding: when the
   user had to correct, repeat or rephrase and one way of answering then got things moving, put the situation in "when" and what
   to do in "text" (when: "A fix failed and the fault is back", text: "Find the cause before changing anything again").
   A fault from outside, or one slip put right at once, teaches nothing
-- way of working: how the user wants the work done in this project, and what the user checks or asks for as a regular step:
+The others belong to this project:
+- action: steps the user wants done or not done in this project:
   testing, planning, approval, reviews, commits, branches, agents, models, and how freely the assistant may act
 - goal: what the user's project is for
 - limit: what the user's project must or must not do, when the user means it as a rule and not as a passing description
@@ -114,10 +122,6 @@ When there is nothing, answer {"items": [], "words": []}
 """
 
 
-class BadReply(ValueError):
-    pass
-
-
 def is_ready() -> bool:
     return shutil.which(CLAUDE) is not None
 
@@ -144,28 +148,46 @@ def ask(prompt: str) -> str:
         raise BadReply from error
 
 
-def found_in(reply: str) -> tuple[list[object], list[object]]:
+def json_in(reply: str) -> dict:
     fenced = re.fullmatch(r"\s*```(?:json)?\s*\n(.*)\n```\s*", reply, re.S)
     try:
         found = json.loads(fenced[1] if fenced else reply)
-        items, words = found["items"], found.get("words", [])
-    except (ValueError, LookupError, TypeError, AttributeError, RecursionError) as error:
+    except (ValueError, RecursionError) as error:
         raise BadReply from error
+    if not isinstance(found, dict):
+        raise BadReply
+    return found
+
+
+# a comma that is missing now and then is no reason to read a whole conversation again
+def ask_twice(prompt: str) -> dict:
+    try:
+        return json_in(ask(prompt))
+    except BadReply:
+        return json_in(ask(prompt))
+
+
+def found_in(reply: str) -> tuple[list[object], list[object]]:
+    found = json_in(reply)
+    items, words = found.get("items"), found.get("words", [])
     if not isinstance(items, list) or not isinstance(words, list):
         raise BadReply
     return items, words
 
 
-# a piece is numbered messages small enough for one question, and how many turns of the chat it reaches
+# a piece is numbered messages small enough for one question, and how many turns of the chat it reaches.
+# It holds one day of the user's messages, because a memory is listed once for each piece and every day counts
 def pieces(chat: dict) -> Iterator[tuple[list[dict], int]]:
-    reached, piece, size = 0, [], 0
+    reached, piece, size, day = 0, [], 0, ""
     for turn in chat["turns"]:
         text = turn["text"] if turn["who"] == "user" else turn["text"][:ASSISTANT_LETTERS]
+        is_new_day = turn["who"] == "user" and day not in ("", turn["when"][:10])
+        day = turn["when"][:10] if turn["who"] == "user" else day
         for start in range(0, len(text), LONGEST_PIECE):
             part = text[start:start + LONGEST_PIECE]
-            if piece and size + len(part) > LONGEST_PIECE:
+            if piece and (size + len(part) > LONGEST_PIECE or is_new_day):
                 yield piece, reached
-                piece, size = [], 0
+                piece, size, is_new_day = [], 0, False
             piece.append({"n": len(piece) + 1, "who": turn["who"], "text": part, "when": turn["when"]})
             size += len(part)
         reached = turn["place"]
@@ -241,7 +263,7 @@ def basis_of(found: dict, text: str, piece: list[dict]) -> tuple[str, str] | Non
     if "word" not in found and is_one_time(said_around(found, message)):
         return None
     is_standing = bool(STANDING.search(said_around(found, message)))
-    if found.get("kind") in ("preference", store.WAY) and is_skipping(text) and not is_standing:
+    if found.get("kind") in (*store.ABOUT, store.WAY) and is_skipping(text) and not is_standing:
         return None
     # the user typed the word itself, and what it means often shows only in how the assistant acted on it
     is_proven = is_quoted(found, message) and not is_from_a_proposal(text, message, piece)
@@ -254,7 +276,7 @@ def basis_of(found: dict, text: str, piece: list[dict]) -> tuple[str, str] | Non
     else:
         return None
     # a wish for one task sounds the same as a lasting one, so only words such as "always" make it lasting at once
-    if basis == "said" and found.get("kind") in ("preference", store.WAY) and not is_standing:
+    if basis == "said" and found.get("kind") in (*store.ABOUT, store.WAY) and not is_standing:
         basis = "asked"
     return basis, message["when"]
 
@@ -288,9 +310,9 @@ def is_copied(text: str, piece: list[dict]) -> bool:
     return bool(runs_of_words(text) & {run for message in piece for run in runs_of_words(message["text"])})
 
 
-# only memories of one sort can be the same or contradict: all facts are one sort, and each word is its own
+# only memories of one sort can be the same or contradict: what is about the user is one, all facts are one, and each word is its own
 def sort_of(kind: str, word: str) -> tuple[str, ...]:
-    return (kind, *store.meaning_words(word)) if kind in ("preference", "word") else FACT
+    return ("word", *store.meaning_words(word)) if kind == "word" else ABOUT_THE_USER if kind in store.ABOUT else FACT
 
 
 def linked(found: dict, part: str, seen: dict, known: dict[str, dict]) -> dict | None:
@@ -302,7 +324,7 @@ def item_seen(found: object) -> dict | None:
     if not isinstance(found, dict) or found.get("kind") not in KINDS or not all(isinstance(found.get(part), str) for part in PARTS):
         return None
     seen = {**{part: found[part].strip() for part in PARTS}, "word": ""}
-    return seen if seen["kind"] == "preference" else {**seen, "text": fact_text(seen), "when": "", "except": ""}
+    return seen if seen["kind"] in store.ABOUT else {**seen, "text": fact_text(seen), "when": "", "except": ""}
 
 
 def was_typed(word: str, piece: list[dict]) -> bool:
@@ -332,7 +354,8 @@ def checked(seen: dict | None, found: object, piece: list[dict], known: dict[str
     same, against = (linked(found, part, seen, known) for part in ("same_as", "contradicts"))
     if same and same is against:
         return None
-    return {**seen, "basis": basis[0], "date": basis[1], "same_as": same["id"] if same else "", "against": against["id"] if against else ""}
+    return {**seen, "basis": basis[0], "date": basis[1], "same_as": same["id"] if same else "", "against": against["id"] if against else "",
+            "n": found["said_in"], "quote": found.get("quote")}
 
 
 # a word given several meanings is in doubt, whatever Claude called each of them
@@ -342,11 +365,19 @@ def with_doubt(words: list[dict | None]) -> list[dict | None]:
             for seen in words]
 
 
-def seen_in(piece: list[dict], folder: str | None) -> list[dict | None]:
-    known = {f"m{place}": row for place, row in enumerate(store.known_memories(folder), 1)}
+# also gives the number of the newest memory it was compared with
+def seen_in(piece: list[dict], folder: str | None) -> tuple[list[dict | None], int]:
+    typed = " ".join(message["text"] for message in piece if message["who"] == "user")
+    known = {f"m{place}": row for place, row in enumerate(store.known_memories(folder, typed), 1)}
     in_use = store.topics_in_use(folder)
     shown = [{part: message[part] for part in ("n", "who", "text")} for message in piece]
     items, words = found_in(ask(question(shown, known, in_use)))
     kept = [checked(item_seen(found), found, piece, known) for found in items]
     kept += with_doubt([checked(word_seen(found, piece), found, piece, known) for found in words])
-    return [seen and {**seen, "folder": folder, "topics": good_topics(found, in_use)} for seen, found in zip(kept, [*items, *words])]
+    kept = [seen and {**seen, "folder": folder, "topics": good_topics(found, in_use)} for seen, found in zip(kept, [*items, *words])]
+    newest = max((row["number"] for row in store.memories()), default=0)
+    return align.aligned(kept, piece, folder, ask_twice), newest
+
+
+def without_repeats(kept: list[dict | None], piece: list[dict], folder: str | None, newest: int) -> list[dict | None]:
+    return align.compared_again(kept, piece, folder, ask_twice, newest)

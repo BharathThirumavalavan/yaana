@@ -1,6 +1,7 @@
 const WIDE_ENOUGH = 660;
 // "before" holds the answer each memory had when it was marked wrong here, so that Undo is exact and the card stays in its place
-const now = { state: null, map: null, chats: null, busy: false, picked: null, result: null, before: new Map(), folds: new Map() };
+const now = { state: null, map: null, chats: null, busy: false, path: [], page: 0, result: null, before: new Map(), folds: new Map(), shown: new Map() };
+const CARDS_AT_ONCE = 24;
 const host = watcher(88);
 
 function say(news) { byId('news').textContent = news; }
@@ -52,9 +53,17 @@ function change(path, body, news, key) {
 
 function capital(text) { return text[0].toUpperCase() + text.slice(1); }
 
+const TYPES = [['want', 'What you ask for'], ['debug', 'How you find faults'], ['view', 'How you like to see things'], ['understanding', 'How to explain things to you']];
+
+function whereTrue(row) {
+  const project = now.state.projects[row.home] ?? 'one project';
+  return { global: 'True in every project', trial: `True in every project, on trial: seen on one day outside ${project}`, project: `Only in ${project}` }[row.scope];
+}
+
 function howSure(row) {
   if (row.past) return `Something newer took its place. Last on ${row.last}.`;
-  const seen = `seen in ${count(row.chats, 'conversation', 'conversations')}, last on ${row.last}`;
+  const days = row.used || row.days >= now.state.days_needed ? count(row.days, 'day', 'days') : `${row.days} of ${now.state.days_needed} days`;
+  const seen = `seen on ${days}, last on ${row.last}`;
   if (row.answer === 'right') return `You said this is right. ${capital(seen)}.`;
   if (row.answer === 'sometimes') return `Only sometimes true, you said. ${capital(seen)}.`;
   return `${row.confidence}% sure, ${seen}.`;
@@ -78,7 +87,7 @@ function marks(row, place) {
 
 function memoryCard(row, place) {
   const limits = [row.when && `When: ${row.when}`, row.except && `Except: ${row.except}`].filter(Boolean).join('. ');
-  const kind = row.project && capital(row.kind);
+  const kind = row.project ? capital(row.kind) : whereTrue(row);
   const details = [row.word && row.text, limits, row.answer !== 'wrong' && [kind, howSure(row)].filter(Boolean).join('. '), row.answer === 'wrong' && 'You marked this wrong. It is not used.'];
   const made = card(`${place}-${row.id}`, row.word ? `“${row.word}”` : row.text, details, marks(row, place), row.answer === 'wrong' ? 'gone' : '');
   if (place !== 'picked') made.classList.add('fact');
@@ -89,38 +98,58 @@ function fold(label, name, content, open = false) {
   return make('details', { open: now.folds.get(name) ?? open, ontoggle: (event) => now.folds.set(name, event.currentTarget.open) }, make('summary', { textContent: label }), content);
 }
 
-function cards(rows, place = 'list') { return make('div', { className: 'cards' }, ...rows.map((row) => memoryCard(row, place))); }
+// "name" remembers how many cards were asked for, so that painting again keeps them
+function cards(rows, name, place = 'list') {
+  const shown = now.shown.get(name) ?? CARDS_AT_ONCE;
+  const box = make('div', { className: 'cards' }, ...rows.slice(0, shown).map((row) => memoryCard(row, place)));
+  const left = rows.length - shown;
+  if (left > 0) {
+    box.append(button(`Show ${Math.min(left, CARDS_AT_ONCE)} more of ${numbered(left)}`, () => {
+      now.shown.set(name, shown + CARDS_AT_ONCE);
+      const longer = cards(rows, name, place);
+      box.replaceWith(longer);
+      longer.children[shown].querySelector('button')?.focus();
+    }, 'secondary', { className: 'eg-btn eg-btn--secondary more' }));
+  }
+  return box;
+}
 
 // what is used comes first. The rest is folded away, and nothing in it asks for anything
 function sorted(rows, name) {
   const removed = rows.filter((row) => row.answer === 'wrong' && !now.before.has(row.id));
   const learning = rows.filter((row) => row.answer !== 'wrong' && !row.used && !row.past);
   const earlier = rows.filter((row) => row.past);
-  const main = rows.filter((row) => ![...removed, ...learning, ...earlier].includes(row)).reverse();
-  return [main.length && cards(main),
+  const folded = new Set([...removed, ...learning, ...earlier]);
+  const main = rows.filter((row) => !folded.has(row)).reverse();
+  return [main.length && cards(main, name),
     learning.length && fold(`Still learning (${learning.length})`, `${name}:learning`, make('div', {},
-      make('p', { className: 'lead', textContent: 'Your assistant is not told these yet. Yaana uses them once enough conversations agree, or drops them. You do not have to do anything.' }), cards(learning))),
-    earlier.length && fold(`Earlier, since replaced (${earlier.length})`, `${name}:earlier`, cards(earlier)),
-    removed.length && fold(`Marked wrong (${removed.length})`, `${name}:wrong`, cards(removed))].filter(Boolean);
+      make('p', { className: 'lead', textContent: 'Your assistant is not told these yet. Something becomes a fact once it showed on enough different days in one project. You do not have to do anything.' }), cards(learning, `${name}:learning`))),
+    earlier.length && fold(`Earlier, since replaced (${earlier.length})`, `${name}:earlier`, cards(earlier, `${name}:earlier`)),
+    removed.length && fold(`Marked wrong (${removed.length})`, `${name}:wrong`, cards(removed, `${name}:wrong`))].filter(Boolean);
 }
 
-function group(title, rows, name, none) {
-  return [make('h3', { className: 'title-2', textContent: title }), !rows.some((row) => row.used) && make('p', { className: 'lead', textContent: none }), ...sorted(rows, name)].filter(Boolean);
-}
+function group(rows, name, none) { return [!rows.some((row) => row.used) && make('p', { className: 'lead', textContent: none }), ...sorted(rows, name)].filter(Boolean); }
 
-function paintAbout(memories) {
+function paintAbout({ memories }) {
   byId('about').replaceChildren(
     head('What Yaana knows about you', 'Your assistant is told these. Yaana learned them from your conversations and keeps them up to date. If one is not true, press Wrong.'),
-    ...group('How you like to work', memories.filter((row) => row.kind === 'preference'), 'about', 'Nothing is sure enough to use yet.'),
-    ...group('Your words', memories.filter((row) => row.word), 'words', 'No word of yours is clear enough yet. Yaana needs about four conversations that use it the same way.'));
+    ...TYPES.flatMap(([kind, title]) => [make('h3', { className: 'title-2', textContent: title }),
+      ...group(memories.filter((row) => row.kind === kind), `about:${kind}`, 'Nothing here is a fact yet.')]),
+    make('h3', { className: 'title-2', textContent: 'Your words' }),
+    ...group(memories.filter((row) => row.word), 'words', 'No word of yours is clear enough yet. Yaana needs about four conversations that use it the same way.'));
 }
 
 function paintProjects({ memories, projects }) {
-  const keys = [...new Set(memories.map((row) => row.project).filter(Boolean))];
+  const facts = Object.groupBy(memories.filter((row) => row.project), (row) => row.project);
+  const keys = Object.keys(facts).sort((one, other) => facts[other].length - facts[one].length);
   byId('projects').replaceChildren(
     head('What is decided, per project', keys.length ? 'Your assistant searches these facts while it works. A newer decision replaces the older one. If one is not true, press Wrong.'
       : 'Nothing here yet. Goals, limits and decisions you state in a conversation end up here, each as one short sentence.'),
-    ...keys.flatMap((key) => group(projects[key] ?? key, memories.filter((row) => row.project === key), key, 'Nothing is sure enough to use yet.')));
+    ...keys.map((key) => {
+      const made = fold(`${projects[key] ?? key} (${numbered(facts[key].length)})`, `project:${key}`, make('div', {}, ...group(facts[key], key, 'Nothing is sure enough to use yet.')), keys.length === 1);
+      made.classList.add('project');
+      return made;
+    }));
 }
 
 async function copy(text, source) {
@@ -133,13 +162,16 @@ async function copy(text, source) {
   }
 }
 
-function paintTold({ told, attach }) {
+function paintTold({ told, told_in: toldIn, projects, attach }) {
   const words = make('pre', { id: 'told-text', textContent: told });
+  const here = Object.entries(toldIn).map(([key, text]) => fold(projects[key], `told:${key}`, make('pre', { textContent: text })));
   const command = make('pre', { textContent: attach });
   byId('told').replaceChildren(...[
-    head('What your assistant is told', told ? 'This is the exact text about you, word for word. Paste it into any chat website to use it there. Project facts are only given when your assistant searches for them.'
-      : 'Nothing yet. Once Yaana is sure of something about you, the exact text appears here.', told && button('Copy as text', () => copy(told, words))),
+    head('What your assistant is told', told ? 'This is the exact text about you in every project, word for word. Paste it into any chat website to use it there. Goals, limits and decisions are only given when your assistant searches for them.'
+      : 'Nothing is true in every project yet. The exact text appears here once something is.', told && button('Copy as text', () => copy(told, words))),
     told && words,
+    here.length > 0 && make('h3', { className: 'title-2', textContent: 'Added in one project only' }),
+    ...here,
     make('h3', { className: 'title-2', textContent: 'Attach Yaana to Claude Code' }),
     make('p', { className: 'lead', textContent: 'Copy this and run it once in a terminal. Yaana changes no settings by itself.' }),
     command, make('div', { className: 'row' }, button('Copy the command', () => copy(attach, command)))].filter(Boolean));
@@ -169,7 +201,6 @@ function paintMapHead() {
 async function read() {
   now.busy = true;
   now.result = null;
-  now.picked = null;
   host.think(true);
   paintMapHead();
   focusOn('stop');
@@ -205,7 +236,7 @@ function outcome(result) {
   const ended = result.stopped ? 'Paused. The next reading goes on from here. ' : result.chats ? `Read ${count(result.chats, 'conversation', 'conversations')}. ` : '';
   const nothing = !result.chats && !result.stopped && result.problem;
   return [nothing ? alertBlock('danger', result.problem) : alertBlock('success', `${ended}${learned.length ? `Learned ${count(learned.length, 'new thing', 'new things')}.` : 'Nothing new is sure enough to use.'}`),
-    learned.length && cards(learned, 'learned'),
+    learned.length && cards(learned, 'learned', 'learned'),
     learning > 0 && make('p', { className: 'about', textContent: `${count(learning, 'thing is', 'things are')} not sure enough yet. Later conversations settle that.` }),
     !nothing && result.problem && make('p', { className: 'about', textContent: `Note: ${result.problem}` }),
     questions.length && make('h3', { className: 'display-sm', textContent: questions.length === 1 ? 'One question, if you like' : 'Two questions, if you like' }),
@@ -251,40 +282,72 @@ async function eachLine(body, onStep) {
   return result;
 }
 
-async function pick(id, focusPanel = true) {
-  now.picked = id;
+// "key" is the button that was pressed: it stays in its place, so the keyboard stays on it
+async function visit(path, page = 0, key = null) {
+  [now.path, now.page] = [path, page];
   await attempt(paintMap);
   say('');
-  const beside = byId('picked').offsetTop <= byId('picture').offsetTop;
-  if (id && (focusPanel || !beside)) {
-    byId('picked').focus({ preventScroll: true });
-    if (!beside) byId('picked').scrollIntoView();
-  } else focusOn(`node:${id}`);
+  if (key && !document.querySelector(`[data-key="${key}"]`)?.disabled) return focusOn(key);
+  const panel = byId('picked');
+  panel.focus({ preventScroll: true });
+  if (!key && panel.offsetTop > byId('picture').offsetTop && now.map.here?.kind !== 'source') panel.scrollIntoView();
+}
+
+function paintSteps() {
+  const { steps } = now.map;
+  byId('steps').replaceChildren(...steps.map(({ label, path, page }, place) => {
+    const last = place === steps.length - 1;
+    return make('button', { type: 'button', className: `eg-chip${last ? ' is-selected' : ''}`, title: label, disabled: last, 'aria-current': last ? 'location' : undefined, onclick: () => visit(path, page) },
+      make('span', { textContent: label }));
+  }));
+}
+
+// the same two buttons turn the page in a group, and go from memory to memory in an open one
+function paintPager() {
+  const { beside, page, first, items, of, more } = now.map;
+  const step = (label, key, path, to) => button(label, () => visit(path, to, key), 'secondary', { disabled: !path, 'data-key': key });
+  if (beside) {
+    return byId('pager').replaceChildren(make('p', { textContent: `Memory ${numbered(beside.place)} of ${numbered(beside.of)}` }),
+      step('Previous', 'step:previous', beside.before), step('Next', 'step:next', beside.after));
+  }
+  const isMemory = now.map.here && now.map.here.kind !== 'source';
+  if (isMemory || !of || (!page && !more)) return byId('pager').replaceChildren();
+  byId('pager').replaceChildren(make('p', { textContent: `${numbered(first)} to ${numbered(first + items.length - 1)} of ${numbered(of)}` }),
+    step('Previous', 'step:previous', page > 0 && now.path, page - 1), step('Next', 'step:next', more && now.path, page + 1));
+}
+
+function groupCard({ here, all, of, items }) {
+  const card = (title, text) => make('article', { className: 'eg-card' }, make('h3', { className: 'display-sm', textContent: title }), make('p', { className: 'about', textContent: text }));
+  if (!here) return card('Where shall we look?', `Yaana keeps ${numbered(all)} ${all === 1 ? 'memory' : 'memories'} here. Pick a place to visit, or search for a word.`);
+  if (!of) return card(here.label, 'No memory has all of these words. Try fewer, or another word.');
+  const order = items[0].kind === 'source' ? `Sorted into ${numbered(of)} topics, the biggest first. A memory can be in more than one.` : 'What is in use comes first, the newest at the top.';
+  return card(here.label, `${detailOf(here)}. ${order}`);
 }
 
 function paintPicked() {
-  const { picked, connections } = now.map;
-  const own = now.state.memories.find((row) => row.id === now.picked);
-  if (!own && !picked) {
-    return byId('picked').replaceChildren(make('article', { className: 'eg-card' }, make('h3', { className: 'display-sm', textContent: 'Pick a memory' }),
-      make('p', { textContent: 'Any one you like. It opens here, with everything it is connected to.' })));
-  }
-  const title = own ? memoryCard(own, 'picked') : make('article', { className: 'eg-card' }, make('h3', { className: 'display-sm', textContent: picked.label }), make('p', { className: 'about', textContent: picked.about }));
-  byId('picked').replaceChildren(title, make('h3', { className: 'title', textContent: `Connected (${connections.length})` }),
-    connections.length ? list('Connected memories', connections, (id) => pick(id)) : make('p', { className: 'about', textContent: 'Nothing yet. Memories connect when they share a project or a topic.' }));
+  const { items, first, of, more, page } = now.map;
+  // a memory just marked wrong has left the map, but its card stays for Undo
+  const own = now.state.memories.find((row) => row.id === now.path.at(-1));
+  const isOpen = own && now.map.here?.id === own.id;
+  byId('picked').replaceChildren(...[own ? memoryCard(own, 'picked') : groupCard(now.map),
+    isOpen && make('h3', { className: 'title', textContent: of > items.length ? `Connected, ${first} to ${first + items.length - 1} of ${of}` : `Connected (${of})` }),
+    list(isOpen ? 'Connected memories' : 'What is here', items, (item) => visit(item.path)),
+    isOpen && (more || page > 0) && button(more ? 'More connected' : 'Back to the first ones', () => visit(now.path, more ? page + 1 : 0), 'secondary', { className: 'eg-btn eg-btn--secondary more' })].filter(Boolean));
 }
 
-function paintPicture() { neuralMap(byId('picture'), now.map, now.picked, (id) => pick(id === now.picked ? null : id, false)); }
+function paintPicture() {
+  const { here, items, all } = now.map;
+  neuralMap(byId('picture'), here ?? { label: 'All memories', kind: 'source', size: 40, holds: all, past: false }, items, (item) => visit(item.path));
+}
 
 async function paintMap() {
   if (byId('map').hidden) return;
-  now.map = await ask('map', { picked: now.picked, narrow: byId('picture').clientWidth < WIDE_ENOUGH });
-  const { nodes, all, is_start: isStart, picked } = now.map;
-  document.querySelector('.workspace').hidden = byId('skip').hidden = !all;
-  const shown = nodes.filter((node) => node.kind !== 'source').length;
-  byId('map-note').replaceChildren(...[make('p', { textContent: isStart ? `Showing ${shown} of ${count(all, 'memory', 'memories')}, the newest in use first.` : `Showing what is around this: ${picked.label}` }),
-    !isStart && button('Back to the start', () => pick(null, false))].filter(Boolean));
-  if (!all) return;
+  now.map = await ask('map', { path: now.path, page: now.page, narrow: byId('picture').clientWidth < WIDE_ENOUGH });
+  now.page = now.map.page;
+  for (const part of [document.querySelector('.workspace'), byId('skip'), byId('finder'), byId('way')]) part.hidden = !now.map.all;
+  if (!now.map.all) return;
+  paintSteps();
+  paintPager();
   paintPicked();
   paintPicture();
 }
@@ -292,14 +355,12 @@ async function paintMap() {
 async function refresh() {
   now.state = await ask('state');
   if (!now.state.problems.length) now.chats ??= await ask('reading');
-  const { memories, problems, home } = now.state;
+  const { problems, home } = now.state;
   showProblems(problems);
   byId('greeting').textContent = 'This is Yaana. It learns how you work from your conversations, by itself.';
   byId('home').textContent = home;
   paintMapHead();
-  paintAbout(memories);
-  paintProjects(now.state);
-  paintTold(now.state);
+  for (const [name, paint] of [['about', paintAbout], ['projects', paintProjects], ['told', paintTold]]) if (!byId(name).hidden) paint(now.state);
   paintOutcome();
   await paintMap();
 }
@@ -328,13 +389,15 @@ tabs.forEach((tab, place) => {
   });
 });
 byId('host').prepend(host);
+byId('closed').prepend(eye(16, false));
+byId('finder').append(searchBar('Find a memory', (words) => visit(words ? [`search:${words}`] : [])));
 document.querySelector('.eg-dialog__eyes').append(eye(52, true, [0.15, -0.1]), eye(52, true, [0.15, -0.1]));
 byId('erase').addEventListener('click', () => byId('confirm').showModal());
 byId('keep').addEventListener('click', () => byId('confirm').close());
 byId('erase-now').addEventListener('click', () => attempt(async () => {
   byId('confirm').close();
   await ask('erase', { confirmed: true });
-  now.picked = null;
+  [now.path, now.page] = [[], 0];
   now.chats = await ask('reading');
   now.result = null;
   await refresh();

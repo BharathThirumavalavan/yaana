@@ -8,6 +8,8 @@
 | `yaana list` | What it knows and what it is still learning, with a number for each |
 | `yaana wrong <number>` | Removes one that is wrong |
 | `yaana undo` | Takes the last "wrong" back |
+| `yaana join <project> <into>` | Counts two projects as one, such as two folders for the same work. Give a name or a folder |
+| `yaana split <project>` | Takes a join back |
 | `yaana history [--all]` | What happened when |
 | `yaana open` | The page with the map. It stops after 15 unused minutes |
 | `yaana status` | What is stored and where |
@@ -31,6 +33,7 @@ Setup never removes or replaces a file you changed.
 }
 ```
 
-- A statement counts as said by you, unless `basis` is `asked`, `shown` or `hinted`.
+- A statement counts as said by you, and is used at once, unless `basis` is `asked`, `shown` or `hinted`.
+- `kind` is optional for a statement: `want`, `debug`, `view` or `understanding`.
 - A word counts as a hint. `chats` is how many conversations it was seen in, and at least four are needed before it is used.
 - `first` and `last` are optional dates, such as `2026-01-31`.

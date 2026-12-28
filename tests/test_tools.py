@@ -13,7 +13,7 @@ class ToolServer(WithHome):
         return [json.loads(line).get("result") for line in done.stdout.splitlines()]
 
     def test_a_plain_client(self):
-        self.see("a", "Prefers short answers", "said")
+        self.see_for_days("Prefers short answers")
 
         def use(tool, **given):
             return "tools/call", {"name": tool, "arguments": given}
@@ -28,8 +28,9 @@ class ToolServer(WithHome):
         self.assertEqual({tool["name"] for tool in tools["tools"]},
                          {"about_user", "search_project_facts", "save_project_fact", "remember_about_user", "remember_word"})
         self.assertEqual([one["isError"] for one in (noted, word, empty, saved, found, secret, unknown)], [False, False, True, False, False, True, True])
-        self.assertIn("but may check for updates", found["content"][0]["text"])
-        self.assertNotIn("tabs", store.context_text())
+        self.assertIn("enough days", found["content"][0]["text"])
+        self.assertEqual(self.row("Runs offline, but may check for updates")["days"], 0)
+        self.assertNotIn("tabs", self.told())
 
     def test_without_instructions(self):
         self.assertNotIn("instructions", self.talk(("initialize", {}), options=("--no-instructions",))[0])

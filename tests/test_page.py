@@ -102,7 +102,7 @@ class Page(WithHome):
             self.assertEqual("127.0.0.1" in shown.getvalue(), not opened)
 
     def told(self):
-        return json.loads(self.ask("/state")[1])["told"]
+        return "\n".join(json.loads(self.ask("/state")[1])["told_in"].values())
 
     def test_answers_and_undo(self):
         self.see("a", "Prefers short answers", "said")
@@ -130,15 +130,18 @@ class Page(WithHome):
         found = json.loads(self.ask("/state")[1])
         self.assertEqual((found["memories"], len(found["problems"])), ([], 1))
         self.assertIn("damaged", found["problems"][0])
-        self.assertEqual(self.ask("/map", {"picked": None, "narrow": False})[0], 200)
+        self.assertEqual(self.ask("/map", {"path": [], "page": 0, "narrow": False})[0], 200)
 
     def test_the_map(self):
         self.see("a", "Ship in March", "said", kind="goal")
-        name = store.memories()[0]["id"]
-        drawn = json.loads(self.ask("/map", {"picked": name, "narrow": False})[1])
-        self.assertEqual((len(drawn["nodes"]), drawn["picked"]["id"]), (2, name))
-        self.assertEqual(self.ask("/map", {"picked": None})[0], 400)
-        self.assertEqual(self.ask("/map", {"picked": None, "narrow": False}, Cookie=None)[0], 403)
+        [row] = store.memories()
+        home = "project:" + row["project"]
+        seen = json.loads(self.ask("/map", {"path": [home, row["id"]], "page": 0, "narrow": False})[1])
+        self.assertEqual((seen["here"]["id"], [item["id"] for item in seen["items"]]), (row["id"], [home]))
+        for body in ({"path": []}, {"path": None, "page": 0, "narrow": False}, {"path": [], "page": "1", "narrow": False}):
+            with self.subTest(body):
+                self.assertEqual(self.ask("/map", body)[0], 400)
+        self.assertEqual(self.ask("/map", {"path": [], "page": 0, "narrow": False}, Cookie=None)[0], 403)
 
     def test_the_page_loads_only_its_own_files(self):
         for name in ("page.html", "page.css", "page.js", "parts.js", "engram.css"):

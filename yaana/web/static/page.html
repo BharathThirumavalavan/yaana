@@ -30,15 +30,20 @@
       <div id="map-head" class="head"></div>
       <div id="reading" tabindex="-1" aria-label="Reading"></div>
       <a id="skip" href="#picked">Skip the picture</a>
+      <div id="finder"></div>
+      <div id="way">
+        <nav id="steps" aria-label="Where you are"></nav>
+        <div id="pager"></div>
+      </div>
       <div class="workspace">
         <div>
           <div id="picture" class="eg-map" role="group" aria-label="Map of connected memories"></div>
           <ul class="legend caption">
             <li><i class="kept"></i>In use</li>
             <li><i class="waits"></i>Still learning, not used yet</li>
-            <li><i class="hub"></i>A project or topic</li>
+            <li><i class="hub"></i>A project or topic, with its number of memories</li>
+            <li id="closed">Replaced, not used</li>
           </ul>
-          <div id="map-note"></div>
         </div>
         <aside id="picked" tabindex="-1" aria-label="The memory you picked"></aside>
       </div>

@@ -25,14 +25,27 @@ p, li, h2, h3 { overflow-wrap: anywhere; }
 .eg-node { width: max-content; }
 #picked, .cards { display: grid; gap: var(--space-2); }
 #picked h3 { padding: var(--space-3) 0 0; }
-.eg-node span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; max-width: 116px; }
+.eg-node span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; max-width: 132px; }
+.eg-node small { margin-top: calc(-1 * var(--space-1)); padding: 0 8px 2px; background: var(--bg); font: 600 13px/16px var(--font-text); color: var(--ink-muted); }
+.eg-node.is-selected { cursor: default; }
+.eg-node.is-selected small { background: var(--primary); color: var(--on-color); }
+.eg-node.is-selected:hover i { transform: none; }
+#finder { margin-bottom: var(--space-2); }
+#way { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); margin-bottom: var(--space-2); }
+#steps { display: flex; flex-wrap: wrap; gap: var(--space-1); min-width: 0; }
+#steps .eg-chip { min-height: 44px; max-width: 260px; }
+#steps .eg-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pager { display: flex; align-items: center; gap: var(--space-1); }
+#pager p { margin-right: var(--space-3); color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+#pager .eg-btn { min-height: 44px; }
+.eg-chip:disabled { cursor: default; }
 .legend { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-6); padding: var(--space-3) 0; color: var(--ink-muted); }
 .legend li { display: flex; align-items: center; gap: var(--space-2); }
 .legend i { width: 14px; height: 14px; border-radius: 50%; }
 .legend .waits { background: var(--spark); }
 .legend .kept { background: var(--axon); }
 .legend .hub { background: var(--ink-muted); border-radius: 0; }
-#map-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); color: var(--ink-muted); }
+.more { justify-self: start; margin-top: var(--space-2); }
 #skip { position: absolute; left: -999px; }
 #skip:focus { position: static; display: inline-block; padding: var(--space-3) var(--space-4); color: var(--ink); outline: 3px solid var(--focus); }
 
@@ -51,8 +64,11 @@ p, li, h2, h3 { overflow-wrap: anywhere; }
 .eg-btn[aria-pressed="true"] { background: var(--primary); color: var(--on-color); }
 .gone { color: var(--ink-muted); text-decoration: line-through; }
 .eg-row__title { overflow-wrap: anywhere; }
+.eg-row > .eg-chip { flex: none; }
 .eg-node:focus-visible { z-index: 3; }
 summary { min-height: 44px; padding: 10px 0; cursor: pointer; color: var(--ink-muted); }
+.project > summary { font: 600 20px/26px var(--font-display); letter-spacing: -.01em; padding: 13px var(--space-4); margin-top: 3px; background: var(--surface); color: var(--ink); }
+.project[open] > summary { margin-bottom: var(--space-2); }
 summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 pre { margin: 0; padding: var(--space-6); border-radius: 0 0 var(--radius-lg) 0; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; font: 500 15px/24px var(--font-text); }
 #reading { display: grid; gap: var(--space-2); }
@@ -70,5 +86,6 @@ footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: s
   .eg-tabs__list button { padding: 0 14px 0 12px; }
   .head { padding: var(--space-4); }
   .eg-node span { max-width: 108px; }
+  #picture { height: 520px; }
 }
 @media (max-width: 460px) { .eg-tabs__list button { padding: 0 8px; font-size: 14px; } }

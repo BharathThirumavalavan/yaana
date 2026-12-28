@@ -16,6 +16,8 @@ yaana background [on|off]    read new conversations by itself, whenever a Claude
 yaana list                   what it knows, with a number for each
 yaana wrong <number>         remove one that is wrong
 yaana undo                   take the last "wrong" back
+yaana join <project> <into>  count two projects as one, such as two folders for the same work
+yaana split <project>        take a join back
 yaana history [--all]        what happened when
 yaana open                   the page with the map
 yaana status                 what is stored and where
@@ -23,7 +25,7 @@ yaana import <file>          add statements and words from a JSON file
 yaana setup                  add the yaana command and /init-yaana, and let other programs find Yaana
 yaana setup --command-only   only add /init-yaana
 yaana setup --undo           take all of these away again; what Yaana learned stays
-yaana context --folder <path>     print what an assistant is told about you, and how you work in that project, as JSON
+yaana context --folder <path>     print what an assistant is told about you, in every project and in that one, as JSON
 yaana mcp [--folder <path>]       run the tool server that an assistant starts by itself"""
 
 
@@ -39,7 +41,7 @@ def print_context(folder: str | None) -> None:
 def print_status() -> None:
     print(f"Everything is in {store.home()}, on this computer only.")
     rows = store.memories()
-    for name, kinds in (("About you", ("preference",)), ("Your words", ("word",)), ("Project facts", store.KINDS)):
+    for name, kinds in (("About you", store.ABOUT), ("Your words", ("word",)), ("Project facts", store.KINDS)):
         some = [row for row in rows if row["kind"] in kinds and row["answer"] != "wrong"]
         print(f"{name}: {sum(row['used'] for row in some)} in use, {sum(not row['used'] and not row['past'] for row in some)} still learning.")
     print("Your assistant sees only what is in use. Nothing here waits for you.")
@@ -101,6 +103,10 @@ def options_from(args: list[str]) -> argparse.Namespace:
     commands.add_parser("list")
     commands.add_parser("wrong").add_argument("number", type=int)
     commands.add_parser("undo")
+    join = commands.add_parser("join")
+    join.add_argument("project")
+    join.add_argument("into")
+    commands.add_parser("split").add_argument("project")
     commands.add_parser("history").add_argument("--all", action="store_true")
     commands.add_parser("open").add_argument("--in-background", action="store_true")
     commands.add_parser("status")
@@ -124,6 +130,12 @@ def run(options: argparse.Namespace) -> int:
         set_up(options)
     elif options.command == "status":
         print_status()
+    elif options.command == "join":
+        store.join_project(options.project, options.into)
+        print(f"{options.project} now counts as {options.into}. yaana split {options.project} takes that back.")
+    elif options.command == "split":
+        store.join_project(options.project, None)
+        print(f"{options.project} is a project of its own.")
     elif options.command == "import":
         return 0 if import_file(options.file) else 1
     elif options.command == "mcp":

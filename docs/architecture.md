@@ -9,8 +9,10 @@ yaana/
   terminal.py          what the terminal shows, and the menu
   files.py             the data folder, locks, and saving a file safely
   learning/            conversations in, memories out
-    sources.py         finds Claude Code's conversations and cleans the text
+    sources.py         finds the conversations of Claude Code and ai_sloth, and cleans the text
     extract.py         asks Claude what a piece shows, and checks the answer
+    align.py           the second question: is it shown, which type, and is it a known memory
+    confirm.py         the last look at what just became a fact
     reading.py         one reading, from start to end
     journal.py         checkpoints and history
     background.py      reading by itself when a session starts
@@ -36,9 +38,11 @@ docs/                  these documents
 
 1. `sources` finds conversations with something unread, and takes out pasted and private parts.
 2. `extract` sends a piece to `claude -p`, which has no tools and saves no session. It checks each item in the answer.
-3. `store` adds the item as a sign for a new or known memory, and works out the confidence again.
-4. `journal` saves the checkpoint in the same transaction, so a piece is either fully saved or read again.
-5. `store.context_text` is what the assistant is told: only what reached 90%, and ways of working only in their project.
+3. `align` asks a second time, only about what was found: does the message show it, which type is it, and is it a known memory.
+4. `store` adds the item as a sign for a new or known memory, and works out the confidence again.
+5. `journal` saves the checkpoint in the same transaction, so a piece is either fully saved or read again.
+6. `confirm` checks what just became a fact against all its messages, and against others of the user's.
+7. `store.context_text` is what the assistant is told: only facts, and those of one project only in that project. `is_settled` and `scope_of` decide.
 
 ## Rules that hold it together
 
@@ -55,10 +59,11 @@ docs/                  these documents
 
 | Table | Holds |
 |---|---|
-| `memories` | Statements, words, ways of working and project facts, and your answer to each |
+| `memories` | Statements, words, actions and project facts, and your answer to each |
 | `sightings` | Which conversation showed a memory, when, and how clearly |
+| `days` | On which days a memory showed, and in which project |
 | `topics` | One to three topics for a memory, for the map |
-| `projects` | The projects facts belong to |
+| `projects` | The projects facts belong to, and which of them are joined |
 | `conversations` | How far each conversation was read |
 | `readings`, `events` | The history |
 

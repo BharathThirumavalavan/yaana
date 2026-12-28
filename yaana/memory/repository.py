@@ -53,10 +53,23 @@ def plain_address(address: str) -> str:
     return f"{host}/{path.strip('/').removesuffix('.git')}".lower()
 
 
+# a folder made for one task often holds worktrees of several repositories, and no repository of its own.
+# It belongs to the folder that holds the repositories themselves
+def home_of_worktrees(folder: Path) -> Path | None:
+    try:
+        held = [(child, git_folder_at(child)) for child in folder.iterdir() if (child / ".git").exists()]
+    except OSError:
+        return None
+    homes = {git.resolve().parent.parent if git and (child / ".git").is_file() else folder for child, git in held}
+    return homes.pop() if len(homes) == 1 and folder not in homes else None
+
+
 # a clone made from a folder belongs to the repository in that folder
 def identity(folder: Path) -> tuple[str, str]:
     seen = set()
     place = folder.resolve()
+    if not git_folder(place):
+        place = home_of_worktrees(place) or place
     while True:
         git = git_folder(place)
         root = place if git is None else git.parent if git.name == ".git" else git

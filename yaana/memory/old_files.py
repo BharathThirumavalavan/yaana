@@ -59,7 +59,7 @@ def rows_of(name: str, rows: str, fields: dict[str, Callable[[object], bool]]) -
 
 # an older Yaana let an assistant write "said" itself, so without the user's answer it is only a claim
 def statements() -> list[dict]:
-    return [{**row, "kind": "preference", "basis": "said" if row["basis"] == "said" and row["answer"] != "waiting" else "shown",
+    return [{**row, "kind": "want", "basis": "said" if row["basis"] == "said" and row["answer"] != "waiting" else "shown",
              "is_claimed": row["basis"] == "said" and row["answer"] == "waiting", "answer": None if row["answer"] == "waiting" else row["answer"]}
             for row in rows_of("about-you.json", "statements", STATEMENT)]
 

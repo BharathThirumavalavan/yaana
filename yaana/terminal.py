@@ -225,11 +225,13 @@ def show_rows(name: str, rows: list[dict]) -> None:
         return
     print()
     title(name)
+    projects = store.project_names()
     for row in rows:
         say(said(row).rstrip(".") + ".", "      ", f"{row['number']:>4}  ")
         limits = [f"{label}: {row[part].rstrip('.')}." for label, part in (("When", "when"), ("Except", "except")) if row[part]]
         sure = {"right": "you confirmed it", "sometimes": "sometimes, you said"}.get(row["answer"], f"{row['confidence']}% sure")
-        say(" ".join([*limits, f"({sure}, {count(row['chats'], 'conversation')})"]), "      ")
+        where = {store.EVERYWHERE: "every project", store.ON_TRIAL: "every project, on trial", store.IN_PROJECT: f"only in {projects.get(row['home'], 'one project')}"}.get(row["scope"])
+        say(" ".join([*limits, f"({', '.join(filter(None, [where, sure, count(row['days'], 'day'), count(row['chats'], 'conversation')]))})"]), "      ")
 
 
 def show_list() -> int:
@@ -239,7 +241,8 @@ def show_list() -> int:
         print("Yaana knows nothing yet. Type yaana read to let it learn from your conversations.")
         return 0
     title("In use: your assistant can be told these")
-    show_rows("About you", [row for row in used if row["kind"] == "preference"])
+    for kind, name in (("want", "What you ask for"), ("debug", "How you find faults"), ("view", "How you like to see things"), ("understanding", "How to explain things to you")):
+        show_rows(name, [row for row in used if row["kind"] == kind])
     show_rows("Your words", [row for row in used if row["kind"] == "word"])
     for key, name in projects.items():
         show_rows(f"Project {name}", [row for row in used if row["project"] == key])

@@ -5,13 +5,13 @@ yourself. It learns by itself: nothing waits for you to confirm it. The name is 
 
 | It keeps | Example |
 |---|---|
-| **About you**: how you like to work | "Prefers short answers" |
-| **Ways of working**: how you want the work done in one project, told only there | "Plan before writing code" |
+| **About you**: what you ask for, how you find faults, how you like to see things, how to explain things to you | "Prefers short answers" |
+| **Actions**: how you want the work done in one project, told only there | "Plan before writing code" |
 | **Your words**: what you mean by words you use in your own sense | "shelved": set aside for later, do not work on it now |
 | **Project facts**: dated goals, limits, decisions and current state | "Logs expire after 7 days; error logs never do" |
 
-It never keeps your messages. Something is used only at 90% confidence. That takes one plain fact, a wish with a word like
-"always", or several conversations that agree. [How it decides](docs/how-it-learns.md)
+It never keeps your messages. Something becomes a fact once it showed on 3 different days in one project. What is about you
+becomes true in every project once it shows in another one too. [How it decides](docs/how-it-learns.md)
 
 ## Install
 
